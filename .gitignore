@@ -26,3 +26,8 @@ config/lighting-thresholds.json.*.tmp
 
 # Local Codex workspace
 .codex/
+
+# Local model benchmark reports and Python tooling caches
+aryal-benchmarks/
+__pycache__/
+.ruff_cache/

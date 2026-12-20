@@ -690,6 +690,9 @@ npm test
 Useful individual scripts include `npm run test:watch`, `npm run format:check`, and
 `npm run lint:fix`.
 
+For optional local model comparisons, see the [model benchmark guide](docs/model-benchmark.md).
+The benchmark uses synthetic fixtures and is separate from the production application.
+
 ## Roadmap
 
 Implemented:

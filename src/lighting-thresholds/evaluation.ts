@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import {historyTimestampSchema} from '../home-assistant/history-schemas.js';
+import {areStateTimestampsValid} from '../home-assistant/state-timestamps.js';
 import {normalizeObservationValue, observationRegistry} from '../observations/registry.js';
 
 export const PRACTICAL_DARKNESS_LUX = 40;
@@ -41,8 +42,12 @@ export const evaluateDarkness = (input: {
 	}
 
 	const measured = Date.parse(value.measuredAt);
-	const updated = Date.parse(value.updatedAt);
-	if (measured > updated || updated > input.now) {
+	if (
+		!areStateTimestampsValid(
+			{last_changed: value.measuredAt, last_updated: value.updatedAt},
+			input.now,
+		)
+	) {
 		return {assessment: 'insufficient_context', reason: 'invalid_measurement_time'};
 	}
 

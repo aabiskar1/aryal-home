@@ -10,6 +10,7 @@ import {
 	homeAssistantStatesSchema,
 	type HomeAssistantState,
 } from '../home-assistant/schemas.js';
+import {areStateTimestampsValid} from '../home-assistant/state-timestamps.js';
 import type {ExecutionReadyCommand} from './readiness.js';
 import {
 	revalidateForDispatch,
@@ -113,6 +114,10 @@ const getHomeAssistantConfirmationState = async (
 	const state = homeAssistantStateSchema.parse(response.body);
 	if (state.entity_id !== parsed.target.entity_id) {
 		throw new Error('Unexpected Home Assistant confirmation target.');
+	}
+
+	if (!areStateTimestampsValid(state, Date.now())) {
+		throw new Error('Invalid Home Assistant confirmation timestamps.');
 	}
 
 	return state;

@@ -6,6 +6,7 @@ import {
 	learningConfigSchema,
 	type LearningLocation,
 } from '../home-assistant/history-schemas.js';
+import {areStateTimestampsValid} from '../home-assistant/state-timestamps.js';
 import {enrichEpisode} from '../lighting-learning/context.js';
 import {MAX_MEASUREMENT_AGE_MS} from '../lighting-thresholds/evaluation.js';
 import {
@@ -32,22 +33,14 @@ export const evidenceStatus = (
 	updatedAt: AssessmentObservation['updatedAt'],
 	now: number,
 ): AssessmentObservation['status'] => {
-	if (measuredAt === null || updatedAt === null || !Number.isFinite(now)) {
-		return 'invalid';
-	}
-
-	const measured = Date.parse(measuredAt);
-	const updated = Date.parse(updatedAt);
 	if (
-		!Number.isFinite(measured) ||
-		!Number.isFinite(updated) ||
-		measured > updated ||
-		updated > now
+		measuredAt === null ||
+		!areStateTimestampsValid({last_changed: measuredAt, last_updated: updatedAt}, now)
 	) {
 		return 'invalid';
 	}
 
-	return now - measured > MAX_MEASUREMENT_AGE_MS ? 'stale' : 'available';
+	return now - Date.parse(measuredAt) > MAX_MEASUREMENT_AGE_MS ? 'stale' : 'available';
 };
 
 const observationFor = (

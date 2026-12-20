@@ -9,6 +9,7 @@ import {isObservationCandidate, toObservationState, type ObservationState} from 
 export type RelevanceCandidate = {
 	state: NormalizedEntityState;
 	areaAliases: readonly string[];
+	hasInvalidTimestamps?: boolean;
 };
 
 export type SelectionResult =
@@ -26,7 +27,8 @@ export type SelectionResult =
 	  }
 	| {
 			kind: 'insufficient_context';
-			reason: 'no_permitted_match' | 'over_budget' | 'missing_observations';
+			reason:
+				'no_permitted_match' | 'over_budget' | 'missing_observations' | 'invalid_state_timestamps';
 	  };
 
 export type SelectionOptions = {
@@ -414,8 +416,8 @@ export const selectRelevantContext = (
 				profiles.some((profile) => hasProfile(state.deviceClass, profile)))
 		);
 	});
-	const observations = observationCandidates.flatMap(({state}) => {
-		const observation = toObservationState(state);
+	const observations = observationCandidates.flatMap(({state, hasInvalidTimestamps}) => {
+		const observation = hasInvalidTimestamps ? undefined : toObservationState(state);
 		return observation === undefined ? [] : [observation];
 	});
 	// Never omit invalid selected evidence or decide conditional changes for an uncovered area.

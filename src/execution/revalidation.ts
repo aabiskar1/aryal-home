@@ -13,6 +13,7 @@ import {
 import {registrySchemas} from '../home-assistant/registry-schemas.js';
 import {homeAssistantStatesSchema, type HomeAssistantState} from '../home-assistant/schemas.js';
 import {normalizeState} from '../home-assistant/state-normalizer.js';
+import {areStateTimestampsValid} from '../home-assistant/state-timestamps.js';
 import {resolveEntityPolicy, type ResolvedEntityPolicy} from '../policy/resolver.js';
 import {entityPolicySchema, type EntityPolicy} from '../policy/schemas.js';
 import type {ExecutionReadyCommand} from './readiness.js';
@@ -166,6 +167,10 @@ const revalidateCommand = (
 
 	if (!context.policy.allowedEntityIds.has(entityId)) {
 		return reject(index, 'not_allowed', entityId);
+	}
+
+	if (!areStateTimestampsValid(entity.homeAssistantState, Date.now())) {
+		return reject(index, 'ineligible_state', entityId);
 	}
 
 	// Only these two canonical power actions can be represented by the current service catalogue.

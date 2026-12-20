@@ -1,6 +1,7 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {homeAssistantStateSchema} from '../src/home-assistant/schemas.js';
 import {createHomeAssistantStateReader} from '../src/home-assistant/state-reader.js';
+import {areStateTimestampsValid} from '../src/home-assistant/state-timestamps.js';
 
 const http = vi.hoisted(() => ({json: vi.fn(), post: vi.fn(), get: vi.fn()}));
 vi.mock('got', () => ({default: {extend: () => ({get: http.get, post: http.post})}}));
@@ -31,12 +32,25 @@ describe('strict optional Home Assistant reporting timestamps', () => {
 	});
 	it('retains an explicitly provided report and accepts equivalent timezone offsets', () => {
 		const raw = {...state(), last_reported: '2026-10-10T20:59:00+01:00'};
-		expect(homeAssistantStateSchema.parse(raw)).toEqual(raw);
+		const parsed = homeAssistantStateSchema.parse(raw);
+		expect(parsed).toEqual(raw);
+		expect(areStateTimestampsValid(parsed, now)).toBe(true);
 	});
-	it.each(['not-a-timestamp', '2026-10-10T19:59:00', '', null, '2026-10-10T20:00:00.001Z'])(
-		'rejects malformed/null/future last_reported %s',
+	it.each([
+		'not-a-timestamp',
+		'2026-10-10T19:59:00',
+		'',
+		null,
+		123,
+		{},
+		'2026-10-10T20:00:00.000001Z',
+	])(
+		'preserves an invalid supplied report %j and rejects it as timestamp evidence',
 		(last_reported) => {
-			expect(homeAssistantStateSchema.safeParse({...state(), last_reported}).success).toBe(false);
+			const raw = {...state(), last_reported};
+			const parsed = homeAssistantStateSchema.parse(raw);
+			expect(parsed).toEqual(raw);
+			expect(areStateTimestampsValid(parsed, now)).toBe(false);
 		},
 	);
 	it.each([
@@ -46,11 +60,15 @@ describe('strict optional Home Assistant reporting timestamps', () => {
 		{last_reported: '2026-10-10T19:29:59Z'},
 		{last_updated: '2026-10-10T20:00:00.001Z'},
 		{last_changed: '2026-10-10T20:00:00.001Z', last_updated: '2026-10-10T20:00:00.001Z'},
+		{last_changed: '2026-02-30T10:00:00Z'},
+		{last_updated: null},
+		{last_changed: '2026-10-10T19:30:00.123002Z', last_updated: '2026-10-10T19:30:00.123001Z'},
 	])('rejects invalid ordering, malformed and future change/update timestamps %#', (fields) => {
-		expect(homeAssistantStateSchema.safeParse({...state(), ...fields}).success).toBe(false);
+		const parsed = homeAssistantStateSchema.parse({...state(), ...fields});
+		expect(areStateTimestampsValid(parsed, now)).toBe(false);
 	});
 	it.each(['true', 'false'])(
-		'only GETs states and validates last_reported with DRY_RUN=%s',
+		'only GETs states and preserves invalid evidence alongside valid states with DRY_RUN=%s',
 		async (dryRun) => {
 			vi.stubEnv('DRY_RUN', dryRun);
 			const raw = {...state(), last_reported: '2026-10-10T19:59:00Z'};
@@ -59,9 +77,17 @@ describe('strict optional Home Assistant reporting timestamps', () => {
 			expect(await read()).toEqual([raw]);
 			expect(http.get).toHaveBeenCalledExactlyOnceWith('states');
 			expect(http.post).not.toHaveBeenCalled();
-			http.json.mockResolvedValue([{...raw, last_reported: '2026-10-10T20:01:00Z'}]);
-			await expect(read()).rejects.toThrow();
+			const unrelated = {...state(), entity_id: 'sensor.example_other', last_reported: null};
+			http.json.mockResolvedValue([raw, unrelated]);
+			await expect(read()).resolves.toEqual([raw, unrelated]);
 			expect(http.post).not.toHaveBeenCalled();
+		},
+	);
+
+	it.each([{entity_id: 12}, {state: null}, {attributes: []}, {last_changed: undefined}])(
+		'still rejects a malformed required state shape %#',
+		(fields) => {
+			expect(homeAssistantStateSchema.safeParse({...state(), ...fields}).success).toBe(false);
 		},
 	);
 });

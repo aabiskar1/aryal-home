@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
 import {ZodError} from 'zod';
 import {discoverEntities} from '../src/home-assistant/discovery.js';
 import type {RegistrySnapshot} from '../src/home-assistant/registry-client.js';
@@ -74,6 +74,62 @@ const plan = (entityId: string) =>
 	});
 
 describe('planning pipeline with relevance selection', () => {
+	it('ignores timestamp faults outside the relevant context and checks selected targets', async () => {
+		const inventory = discoverEntities(
+			[states[0]!, states[1]!, {...states[2]!, last_reported: null}],
+			registries,
+		);
+		const chat = vi.fn(async () => plan(states[1]!.entity_id));
+		const selected = await runPlanningPipeline('Turn on Counter Light', inventory, policy, {
+			...options,
+			chat,
+		});
+		expect(selected.executionReadiness.commands).toHaveLength(1);
+		expect(chat).toHaveBeenCalledTimes(1);
+
+		const blocked = await runPlanningPipeline('Turn on Hall Light', inventory, policy, {
+			...options,
+			chat,
+		});
+		expect(blocked.selection).toEqual({
+			kind: 'insufficient_context',
+			reason: 'invalid_state_timestamps',
+		});
+		expect(blocked.executionReadiness.commands).toEqual([]);
+		expect(chat).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not project a selected planning observation with invalid timestamp evidence', async () => {
+		const sensor = {
+			...state('sensor.example_hall_temperature', 'Hall Temperature'),
+			state: '21',
+			attributes: {device_class: 'temperature', unit_of_measurement: '°C'},
+			last_reported: null,
+		};
+		const inventory = discoverEntities([sensor], registries);
+		const exposure = resolveEntityPolicy(inventory, {
+			version: 1,
+			allow: [{domain: 'sensor'}],
+			deny: [],
+		});
+		const chat = vi.fn();
+		const result = await runPlanningPipeline(
+			`What is the reading of ${sensor.entity_id}?`,
+			inventory,
+			exposure,
+			{
+				...options,
+				chat,
+			},
+		);
+
+		expect(result.selection).toEqual({
+			kind: 'insufficient_context',
+			reason: 'missing_observations',
+		});
+		expect(chat).not.toHaveBeenCalled();
+	});
+
 	it('never gives denied entities to the selector or Ollama and preserves device/label policy', async () => {
 		let request: OllamaChatRequest | undefined;
 		const chat: OllamaChatTransport = async (value) => {

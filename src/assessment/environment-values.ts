@@ -14,19 +14,19 @@ export const environmentTimestamps = (entity: DiscoveredEntity, now: number) => 
 	const changed = historyTimestampSchema.safeParse(entity.homeAssistantState.last_changed);
 	const updated = historyTimestampSchema.safeParse(entity.homeAssistantState.last_updated);
 	const reported = historyTimestampSchema.safeParse(entity.homeAssistantState.last_reported);
+	const reportingBasis = Object.hasOwn(entity.homeAssistantState, 'last_reported')
+		? 'last_reported'
+		: 'last_updated';
 	return {
 		timestamps: {
 			lastChangedAt: changed.success ? changed.data : null,
 			updatedAt: updated.success ? updated.data : null,
 			...(reported.success && {lastReportedAt: reported.data}),
 		},
+		reportingBasis,
 		valid: areStateTimestampsValid(entity.homeAssistantState, now),
-	};
+	} as const;
 };
-
-const numericFreshnessBasis = (
-	timestamps: ReturnType<typeof environmentTimestamps>['timestamps'],
-) => (timestamps.lastReportedAt === undefined ? 'last_updated' : 'last_reported');
 
 /** Canonical units, not comfort limits. Weather attributes must be numeric, never coerced strings. */
 export const environmentalValue = (
@@ -83,7 +83,11 @@ export const indoorEnvironmentFor = (
 ): IndoorEnvironmentObservation => {
 	const normalized = normalizeState(entity);
 	const projected = toObservationState(normalized);
-	const {timestamps, valid: areTimestampsValid} = environmentTimestamps(entity, now);
+	const {
+		timestamps,
+		reportingBasis,
+		valid: areTimestampsValid,
+	} = environmentTimestamps(entity, now);
 	const deviceClass = normalized.deviceClass as IndoorEnvironmentObservation['deviceClass'];
 	const isNumeric = deviceClass === 'temperature' || deviceClass === 'humidity';
 	const numeric = environmentalValue(
@@ -122,7 +126,7 @@ export const indoorEnvironmentFor = (
 				: null,
 		unit: isNumeric ? numeric.unit : null,
 		originalUnit: isNumeric ? numeric.originalUnit : null,
-		freshnessBasis: isNumeric ? numericFreshnessBasis(timestamps) : 'last_changed',
+		freshnessBasis: isNumeric ? reportingBasis : 'last_changed',
 		freshness: isNumeric
 			? status === 'available'
 				? indoorReportingFreshness(timestamps, policy, now)

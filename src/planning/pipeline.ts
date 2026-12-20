@@ -4,6 +4,7 @@ import {
 } from '../execution/readiness.js';
 import type {DiscoveredEntity} from '../home-assistant/discovery.js';
 import {normalizeState} from '../home-assistant/state-normalizer.js';
+import {areStateTimestampsValid} from '../home-assistant/state-timestamps.js';
 import type {OllamaChatTransport} from '../ollama/client.js';
 import {selectAllowedEntities, type ResolvedEntityPolicy} from '../policy/resolver.js';
 import {createPlan} from './planner.js';
@@ -36,7 +37,9 @@ const insufficientPlan = (
 			? 'Proposed plan: The complete permitted context exceeds the configured planning budget.'
 			: reason === 'missing_observations'
 				? 'Proposed plan: Required read-only observations are missing or incomplete.'
-				: 'Proposed plan: No permitted relevant context was found for this request.',
+				: reason === 'invalid_state_timestamps'
+					? 'Proposed plan: A selected action target has invalid state timestamps.'
+					: 'Proposed plan: No permitted relevant context was found for this request.',
 	actions: [],
 });
 
@@ -49,14 +52,24 @@ export const runPlanningPipeline = async (
 	const permitted = selectAllowedEntities(entities, policy).filter(
 		(entity) => !policy.deniedEntityIds.has(entity.entityId),
 	);
+	const now = Date.now();
 	const candidates = permitted.map((entity) => ({
 		state: normalizeState(entity),
 		areaAliases: entity.metadata.status === 'available' ? entity.metadata.areaAliases : [],
+		hasInvalidTimestamps: !areStateTimestampsValid(entity.homeAssistantState, now),
 	}));
-	const selection = selectRelevantContext(instruction, candidates, {
+	const relevant = selectRelevantContext(instruction, candidates, {
 		...options,
 		getSetScopes: (entityIds) => createSetScopeContext(entities, policy, entityIds),
 	});
+	const selection: SelectionResult =
+		relevant.kind === 'ready' &&
+		candidates.some(
+			({state, hasInvalidTimestamps}) =>
+				hasInvalidTimestamps && relevant.contextEntityIds.has(state.entityId),
+		)
+			? {kind: 'insufficient_context', reason: 'invalid_state_timestamps'}
+			: relevant;
 
 	if (selection.kind === 'insufficient_context') {
 		const validatedPlan = validatePlan(insufficientPlan(selection.reason), policy, new Set());

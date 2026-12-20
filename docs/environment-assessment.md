@@ -55,11 +55,14 @@ Canonical temperatures round to six decimal places for stable cross-unit compari
 
 Home Assistant distinguishes [state changes, updates and reports](https://www.home-assistant.io/docs/configuration/state_object/):
 `last_changed` records a value change, `last_updated` a state or attribute update, and optional
-`last_reported` records state reporting activity even when values remain unchanged. ARYAL retains
-these timestamps, validates timezone-qualified syntax, requires change ≤ update ≤ report when
-provided, and rejects future timestamps. An absent `last_reported` remains absent. None of these
-timestamps establishes when a device physically measured its environment. Collection time,
-online status and battery level cannot establish measurement freshness either.
+`last_reported` records state reporting activity even when values remain unchanged. The shared
+state reader validates the response shape and preserves timestamp values for consumers to check.
+Environmental assessment validates timezone-qualified syntax, change ≤ update ≤ report when
+provided, and future-time bounds for selected sources. A timestamp fault makes the affected
+evidence unusable while independent sources remain assessable. Only a genuinely absent
+`last_reported` permits the update-time fallback. A malformed supplied report blocks that evidence.
+None of these timestamps establishes when a device physically measured its environment.
+Collection time, online status and battery level cannot establish measurement freshness either.
 
 Indoor numeric observations distinguish value availability from reporting recency:
 

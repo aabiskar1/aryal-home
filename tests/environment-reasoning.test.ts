@@ -45,11 +45,15 @@ describe('multi-source environmental reasoning and independent facts', () => {
 		expect(request.format).toBe(environmentProposalJsonSchema);
 		expect(JSON.parse(request.messages[1]!.content)).toEqual(selectedEnvironment().context);
 		expect(request.messages[0]!.content).toContain('environment_comfort');
+		expect(request.messages[0]!.content).toContain(
+			'Whether that source represents conditions outside the home is unverified',
+		);
 		expect(result).toMatchObject({
 			outcome: 'insight',
 			model: 'structured_response',
 			validation: 'accepted',
 			executionAuthority: 'none',
+			limitations: ['weather_locality_unverified'],
 			recommendations: [],
 			insights: [
 				{
@@ -72,30 +76,43 @@ describe('multi-source environmental reasoning and independent facts', () => {
 			const data = environmentData();
 			stateFor(data, weatherId).state = condition;
 			const {result, chat} = await run(
-				environmentProposal({category, outcome, weatherCondition: condition}),
+				environmentProposal({
+					category,
+					outcome,
+					weatherCondition: condition,
+					rationale: 'It is definitely cooler outside this home.',
+				}),
 				selectedEnvironment(data),
 			);
 			expect(chat).toHaveBeenCalledTimes(1);
 			expect(result).toMatchObject({
 				outcome,
 				validation: 'accepted',
+				executionAuthority: 'none',
+				limitations: ['weather_locality_unverified'],
 				recommendations: [],
-				insights: [{category, weatherCondition: condition}],
+				insights: [
+					{
+						category,
+						weatherCondition: condition,
+						requiresAdditionalContext: [
+							'weather_locality',
+							'window_safety',
+							'outdoor_air_quality',
+							'comfort_preferences',
+							'user_intent',
+						],
+					},
+				],
 			});
-			if (category === 'ventilation_review') {
-				expect(result).toMatchObject({
-					insights: [
-						{
-							requiresAdditionalContext: [
-								'window_safety',
-								'outdoor_air_quality',
-								'comfort_preferences',
-								'user_intent',
-							],
-						},
-					],
-				});
-			}
+			const visible = JSON.stringify(result);
+			expect(visible).toContain('If that source represents conditions outside your home,');
+			expect(visible).toContain(
+				category === 'ventilation_review'
+					? 'cooler outdoor air may offer a cooling opportunity'
+					: 'the reported weather warrants caution',
+			);
+			expect(visible).not.toContain('definitely cooler outside this home');
 		},
 	);
 	it.each(['rainy', 'snowy', 'hail', 'fog', 'windy', 'exceptional'])(
@@ -115,6 +132,17 @@ describe('multi-source environmental reasoning and independent facts', () => {
 			expect(result.issues).toContain('weather_category_contradiction');
 		},
 	);
+	it('rejects an invented structured claim that the weather source is local', async () => {
+		const {result} = await run({...environmentProposal(), weatherLocality: 'verified_home'});
+
+		expect(result).toMatchObject({
+			validation: 'rejected',
+			issues: ['invalid_model_output'],
+			executionAuthority: 'none',
+			recommendations: [],
+		});
+	});
+
 	it.each([
 		{outdoor: 23, relation: 'similar'},
 		{outdoor: 22.5, relation: 'similar'},
@@ -131,6 +159,16 @@ describe('multi-source environmental reasoning and independent facts', () => {
 				selectedEnvironment(data),
 			);
 			expect(result.validation).toBe('accepted');
+			const visible = JSON.stringify(result);
+			const expectedComparison = {
+				indoor_warmer: 'higher than the temperature reported by the selected weather source',
+				indoor_cooler: 'lower than the temperature reported by the selected weather source',
+				similar: 'the temperature from the selected weather source are similar',
+			} as const;
+			expect(visible).toContain(expectedComparison[relation as keyof typeof expectedComparison]);
+			expect(visible).toContain(
+				'Whether the selected source represents conditions outside your home is unverified.',
+			);
 		},
 	);
 	it('rejects ventilation cooling claims when indoor/outdoor temperatures are similar', async () => {
@@ -179,6 +217,10 @@ describe('multi-source environmental reasoning and independent facts', () => {
 				insights: [{humidityRelation: relation, requiresAdditionalContext: []}],
 			});
 			expect(JSON.stringify(result)).toContain('Relative humidity alone does not prove');
+			expect(JSON.stringify(result)).toContain('selected weather source');
+			expect(JSON.stringify(result)).toContain(
+				'Whether the selected source represents conditions outside your home is unverified.',
+			);
 		},
 	);
 	it('distinguishes missing comfort preferences from missing measurements and requests review without a comfort threshold', async () => {

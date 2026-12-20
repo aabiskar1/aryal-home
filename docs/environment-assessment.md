@@ -25,6 +25,9 @@ used for actionable states, lighting assessment, planning or execution.
 
 Current weather comes only from existing Home Assistant `weather` entity states. It is
 installation-level context, even if a registry happens to assign the entity to a room.
+Installation scope describes where ARYAL uses the source. Its geographic relevance to
+conditions outside the home remains unverified. The `outdoorWeather` field and
+`outdoor_temperature` and `outdoor_humidity` references denote readings from that source.
 Weather needs its own explicit policy permission; allowing room sensors or lights does
 not implicitly allow weather. Exactly one eligible, permitted weather source must exist.
 Multiple permitted sources are labelled `multiple_sources`, even when their current values
@@ -115,9 +118,9 @@ does not read or interpret the lighting preference file as a comfort preference.
 
 Preflight skips Ollama when the snapshot is unusable, weather condition is not current/unambiguous,
 or neither indoor temperature nor humidity has recently reported usable evidence. Both last-known
-profiles preserve values and diagnostics but skip inference. An outdoor numeric attribute is
+profiles preserve values and diagnostics but skip inference. A numeric weather attribute is
 required only for a claim comparing that quantity. Valid indoor evidence plus current weather can
-still justify asking for comfort preferences even when optional outdoor attributes are missing.
+still justify asking for comfort preferences even when optional weather attributes are missing.
 Unknown preferences and missing presence do not block informational comparisons.
 
 Strict model output supports `insight`, `recommend_review`, `no_action` or `insufficient_context`.
@@ -133,13 +136,14 @@ comparison tolerances are 0.5 °C for similar temperatures and one percentage po
 relative humidity. These are advisory comparison heuristics, not user preferences or universal
 comfort limits. Relative humidity alone cannot establish absolute moisture or a ventilation benefit.
 
-Categories include temperature/humidity comparison, weather caution, ventilation review and
-comfort-preferences review. A ventilation review requires warmer indoor air and a current sunny,
-clear-night, cloudy or partlycloudy condition; these conditions do not prove safe ventilation or
-dry air. Other weather conditions may instead support caution when indoors is warmer. Similar
-temperatures cannot support a cooling ventilation review. All review output explicitly requires
-additional context such as comfort preferences, intent, window safety and outdoor air quality.
-It recommends reviewing options, never opening a window or controlling heating/fans.
+Informational comparisons attribute weather values to the selected source. Ventilation review
+requires a reported indoor temperature higher than that source's reading and a reported sunny,
+clear-night, cloudy or partlycloudy condition. Other conditions may support a weather caution.
+Similar readings cannot support a cooling review. Both categories condition any outdoor
+implication on the source representing conditions outside the home and list `weather_locality`
+as a prerequisite, alongside window safety, outdoor air quality, preferences and intent.
+Freshness and source permission cannot establish locality or safe ventilation. Results remain
+informational or requests to review context, with no device actions.
 
 Accepted output uses application-owned explanations and checked relationships between reported
 values, explicitly stating that physical measurement ages remain unknown, rather than model

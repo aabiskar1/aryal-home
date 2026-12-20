@@ -87,7 +87,11 @@ describe('timestamp isolation through production state collection', () => {
 						expect.objectContaining({deviceClass: 'temperature', value: 23}),
 					]) as unknown,
 				},
-				decision: {validation: 'accepted', limitations: [], executionAuthority: 'none'},
+				decision: {
+					validation: 'accepted',
+					limitations: ['weather_locality_unverified'],
+					executionAuthority: 'none',
+				},
 			});
 			expect(chat).toHaveBeenCalledTimes(1);
 			const visible = result.output + JSON.stringify(chat.mock.calls);

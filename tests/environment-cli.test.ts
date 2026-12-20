@@ -165,6 +165,51 @@ describe('explicit environmental goal CLI and unchanged lighting default', () =>
 			expect(result.output).not.toContain(forbidden);
 		}
 	});
+
+	it('conditions a ventilation review on locality and hides a synthetic distant source location', async () => {
+		const data = environmentData();
+		const weather = stateFor(data, weatherId);
+		weather.state = 'sunny';
+		Object.assign(weather.attributes, {
+			location_name: 'Example Distant Location',
+			friendly_name: 'Example Remote Weather',
+			latitude: 12.34567,
+			longitude: 76.54321,
+		});
+		vi.mocked(deps.collect).mockResolvedValue(data);
+		vi.mocked(deps.chat).mockResolvedValue(
+			JSON.stringify(
+				environmentProposal({
+					outcome: 'recommend_review',
+					category: 'ventilation_review',
+					weatherCondition: 'sunny',
+					rationale: 'This source definitely represents your home.',
+				}),
+			),
+		);
+
+		const result = await runAssessmentCli(args, deps);
+
+		expect(result.exitCode).toBe(0);
+		expect(result.output).toContain('If that source represents conditions outside your home,');
+		expect(result.output).toContain('weather_locality');
+		expect(JSON.parse(result.output)).toMatchObject({
+			decision: {outcome: 'recommend_review', executionAuthority: 'none', recommendations: []},
+		});
+		const visible = result.output + JSON.stringify(vi.mocked(deps.chat).mock.calls);
+		for (const marker of [
+			weatherId,
+			'Example Distant Location',
+			'Example Remote Weather',
+			'latitude',
+			'longitude',
+			'12.34567',
+			'76.54321',
+			'This source definitely represents your home.',
+		]) {
+			expect(visible).not.toContain(marker);
+		}
+	});
 	it('keeps preflight diagnostics while optional collection latency makes the snapshot expire', async () => {
 		let time = now;
 		deps.now = () => time;

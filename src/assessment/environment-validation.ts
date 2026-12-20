@@ -65,6 +65,7 @@ export const evaluateEnvironmentEvidence = (context: EnvironmentContext, now: nu
 	}
 
 	const limitations = [
+		isWeatherFresh ? 'weather_locality_unverified' : undefined,
 		temperature.status === 'available' ? undefined : `indoor_temperature_${temperature.status}`,
 		humidity.status === 'available' ? undefined : `indoor_humidity_${humidity.status}`,
 		weather.temperature.status === 'available'
@@ -129,6 +130,9 @@ const humidityComparison = (
 };
 
 type InsightProposal = Extract<EnvironmentProposal, {evidenceRefs: string[]}>;
+const isVentilationCategory = (category: InsightProposal['category']): boolean =>
+	category === 'ventilation_review' || category === 'weather_caution';
+
 const availableReferences = (
 	context: EnvironmentContext,
 	evidence: ReturnType<typeof evaluateEnvironmentEvidence>,
@@ -249,7 +253,9 @@ const checkInsight = (
 	const isBenignWeather = ['sunny', 'clear-night', 'cloudy', 'partlycloudy'].includes(
 		proposal.weatherCondition,
 	);
-	if (proposal.category === 'ventilation_review' || proposal.category === 'weather_caution') {
+	if (isVentilationCategory(proposal.category)) {
+		// This verifies the comparison and condition reported by the selected source.
+		// The resulting review still depends on that source representing the home outdoors.
 		if (proposal.temperatureRelation !== 'indoor_warmer') {
 			issues.push('category_requires_warmer_indoors');
 		}
@@ -265,31 +271,34 @@ const checkInsight = (
 const summaryFor = (proposal: InsightProposal) => {
 	const temperatureWords = {
 		indoor_warmer:
-			'The recently reported indoor temperature is higher than the reported outdoor temperature',
+			'The reported indoor temperature is higher than the temperature reported by the selected weather source',
 		indoor_cooler:
-			'The recently reported indoor temperature is lower than the reported outdoor temperature',
-		similar: 'Recently reported indoor and outdoor temperature values are similar',
+			'The reported indoor temperature is lower than the temperature reported by the selected weather source',
+		similar:
+			'The reported indoor temperature and the temperature from the selected weather source are similar',
 		not_compared: 'Temperature was not compared',
 	};
 	const humidityWords = {
 		indoor_higher:
-			'The recently reported indoor relative humidity value is higher than the reported outdoor value',
+			'The reported indoor relative humidity is higher than the relative humidity reported by the selected weather source',
 		indoor_lower:
-			'The recently reported indoor relative humidity value is lower than the reported outdoor value',
-		similar: 'Recently reported indoor and outdoor relative humidity values are similar',
+			'The reported indoor relative humidity is lower than the relative humidity reported by the selected weather source',
+		similar:
+			'The reported indoor relative humidity and the relative humidity from the selected weather source are similar',
 		not_compared: 'Relative humidity was not compared',
 	};
 	const summaries = {
 		temperature_comparison: `${temperatureWords[proposal.temperatureRelation]}. The similar band is an advisory comparison tolerance, not a comfort preference.`,
 		humidity_comparison: `${humidityWords[proposal.humidityRelation]}. Relative humidity alone does not prove whether ventilation would reduce moisture.`,
-		weather_caution:
-			'Reported indoor temperature is higher than reported outdoors, but weather reports warrant checking outdoor and window safety before considering ventilation.',
-		ventilation_review:
-			'Reported indoor temperature is higher than reported outdoors. Review whether outdoor air could help cooling; actual measurement ages, window safety, outdoor air quality, preferences and intent are not established.',
+		weather_caution: `${temperatureWords.indoor_warmer}. If that source represents conditions outside your home, the reported weather warrants caution before considering ventilation.`,
+		ventilation_review: `${temperatureWords.indoor_warmer}. If that source represents conditions outside your home, cooler outdoor air may offer a cooling opportunity.`,
 		comfort_preferences_review:
-			'Recently reported indoor values and weather are available, but comfort preferences are unknown. Review preferences before judging conditions as comfortable or uncomfortable.',
+			'Reported indoor values and readings from the selected weather source are available. Comfort preferences are unknown. Review them before judging the indoor conditions.',
 	};
-	return `Recent Home Assistant activity supports this advisory assessment; physical measurement ages remain unknown. ${summaries[proposal.category]} Reported weather: ${proposal.weatherCondition}. Presence: ${proposal.presence}; presence does not establish user intent.`;
+	const qualification = isVentilationCategory(proposal.category)
+		? ' Any ventilation decision also depends on window safety, outdoor air quality, preferences and intent.'
+		: ' Whether the selected source represents conditions outside your home is unverified.';
+	return `This advisory assessment uses recent Home Assistant activity. The physical measurement ages remain unknown. ${summaries[proposal.category]} The reported weather condition is ${proposal.weatherCondition}.${qualification} Presence is ${proposal.presence} and does not establish user intent.`;
 };
 
 export const validateEnvironmentAssessment = (
@@ -329,11 +338,16 @@ export const validateEnvironmentAssessment = (
 							humidityRelation: proposal.humidityRelation,
 							weatherCondition: proposal.weatherCondition,
 							summary: summaryFor(proposal),
-							requiresAdditionalContext:
-								proposal.outcome === 'recommend_review'
-									? proposal.category === 'ventilation_review'
-										? ['window_safety', 'outdoor_air_quality', 'comfort_preferences', 'user_intent']
-										: ['comfort_preferences', 'user_intent']
+							requiresAdditionalContext: isVentilationCategory(proposal.category)
+								? [
+										'weather_locality',
+										'window_safety',
+										'outdoor_air_quality',
+										'comfort_preferences',
+										'user_intent',
+									]
+								: proposal.outcome === 'recommend_review'
+									? ['comfort_preferences', 'user_intent']
 									: [],
 						},
 					],

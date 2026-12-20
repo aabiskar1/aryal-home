@@ -48,6 +48,18 @@ Home Assistant integration, trustworthy evidence, local performance or future co
 autonomy; is reusable beyond one household; preserves privacy and deterministic safety;
 and is needed for the current milestone rather than speculative infrastructure.
 
+Design core intelligence for different household configurations. Use supported semantic
+capabilities instead of assuming specific entities, manufacturers, devices or sensor combinations.
+Distinguish source availability from usable evidence, and define evidence requirements for each
+situation, claim and recommendation. When evidence is unavailable or unreliable, limit dependent
+conclusions and preserve independent reasoning with sufficient evidence. Never infer missing facts
+or weaken validation to force a positive result.
+
+Reuse existing observation definitions, registry metadata, policy and evidence checks before
+introducing abstractions. Validate relevant changes across multiple household configurations,
+including source loss, and check whether a new source can enrich existing intelligence without
+household-specific code.
+
 ## Deployment constraints
 
 The project runs in a small Proxmox home lab:

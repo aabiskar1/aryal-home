@@ -1,12 +1,12 @@
 # ARYAL — Product Vision v2
 
-**Status:** Approved product direction, 15 November 2026. Implementation follows the phased [roadmap](roadmap.md).
+This document records approved product direction. Implementation follows the phased [roadmap](roadmap.md).
 
 ## Purpose
 
 ARYAL (**Adaptive Reasoning for Your Automated Living**) is a privacy-first, local personal intelligence system for Home Assistant users. It gathers permitted information from the home and, over time, other parts of everyday life, connects relevant facts, recognises meaningful situations, and provides useful, timely, evidence-backed insights and recommendations. Later, it may carry out low-risk actions within explicit user-approved boundaries.
 
-**Product promise:** *ARYAL makes sense of scattered information so that users do not have to connect every dot themselves.*
+**Product promise:** _ARYAL makes sense of scattered information so that users do not have to connect every dot themselves._
 
 ARYAL is **not primarily a natural-language remote control**, a chatbot attached to every entity, a general-purpose autonomous agent, or a collection of disconnected sensor summaries. Natural-language requests remain an optional interface.
 
@@ -14,11 +14,22 @@ ARYAL is **not primarily a natural-language remote control**, a chatbot attached
 
 **Home intelligence first.** The first major product milestone must demonstrate whole-home situational intelligence through three complementary scenarios:
 
-1. **Environmental comfort (A):** Relate indoor temperature/humidity, outdoor conditions, time and permitted presence information to meaningful, conditional comfort insights. Do not invent comfort preferences, physical measurement freshness, safety conditions or user intent.
-2. **Lighting and room activity (C):** Relate illuminance, lights, time, presence where supported, and approved preferences. Do not recommend actions just because a room is dark; context and usefulness matter.
-3. **Whole-home overview (D):** Select and prioritise noteworthy information across rooms, distinguishing genuine opportunities from ordinary sensor readings. Include the valid outcome that nothing needs attention.
+1. **Environmental comfort (A):** Use relevant, trustworthy indoor temperature, humidity, outdoor conditions, time or presence to support conditional comfort insights. Do not invent comfort preferences, physical measurement freshness, safety conditions or user intent.
+2. **Lighting and room activity (C):** Use relevant, trustworthy illuminance, light state, time, presence and approved preferences where each is supported. A lighting recommendation needs evidence of usefulness beyond darkness alone.
+3. **Whole-home overview (D):** Select and prioritise noteworthy information across rooms, distinguishing genuine opportunities from ordinary sensor readings. Report when assessed areas have no noteworthy findings and identify limits to coverage.
 
 Energy intelligence is a **future capability**, not one of the initial three proof scenarios. After home intelligence, expand to calendar, tomorrow's preparation, weather, clothing suggestions, and later transport planning using appropriate external APIs. The motivating example is recognising a workday from a calendar and identifying relevant weather and journey information without a separate question for each source.
+
+## Adaptive intelligence and graceful degradation
+
+ARYAL should discover supported capabilities from the information each household permits it to use. A capability describes what information represents, such as room temperature, indoor illuminance or a light's on/off state. ARYAL recognises a bounded set of capabilities through validated observations and metadata. Entity IDs identify sources. Manufacturer, model and device names cannot establish their meaning. Previously unsupported entities require explicit semantic support and validation before they can inform reasoning.
+
+No particular manufacturer, device model or sensor combination is a universal prerequisite. A household may have no environmental sensors, occupancy sensors, smart lights, energy monitoring or weather data. Users should be able to use unrelated functionality without buying specific sensors. ARYAL evaluates the quality of permitted evidence and identifies the situations and conclusions it can support. Additional trustworthy information can enrich those conclusions or make new situations eligible. Missing, unavailable, stale or contradictory evidence limits only the conclusions that depend on it. Independent situations continue wherever the evidence is sufficient. Missing facts stay unknown, and the same evidence and safety standards apply in every household.
+
+- A household with only a room temperature sensor could see a current temperature where provenance and freshness support that claim. A trend requires suitable history. Recent reporting activity alone cannot establish when the temperature was physically measured.
+- A household with trustworthy indoor and outdoor temperature evidence could see a conditional cooling opportunity. Usable humidity may enrich an assessment where relevant. Without humidity evidence, humidity-specific claims are unavailable. Without weather evidence, outdoor comparisons are unavailable.
+- A household with compatible lights and an indoor illuminance sensor could still receive a supported lighting insight when occupancy is unknown or temperature is unavailable. Light state alone cannot establish lighting need, and outdoor daylight cannot establish indoor brightness. Motion is evidence of movement only. Without usable occupancy evidence, whether a room is occupied or empty remains unknown.
+- A household with patchy room coverage could see useful findings for the rooms ARYAL can assess, with visibility limits made explicit. A household with no permitted supported capabilities remains a supported configuration. ARYAL can explain that it lacks usable evidence and skip inference. No useful insight is a legitimate result.
 
 ## How ARYAL should behave
 
@@ -31,7 +42,7 @@ Energy intelligence is a **future capability**, not one of the initial three pro
 
 ## Experience and distribution
 
-- **Home Assistant is the only planned user interface.** Present insights, history, preferences, feedback, approval requests and configuration through Home Assistant. A standalone web UI is *not on the roadmap*; revisit only if compelling user value justifies it.
+- **Home Assistant is the only planned user interface.** Present insights, history, preferences, feedback, approval requests and configuration through Home Assistant. A standalone web UI is _not on the roadmap_; revisit only if compelling user value justifies it.
 - **Notification delivery:** Use Home Assistant mobile notifications, with destinations chosen **explicitly per notification category** (important/time-sensitive, routine recommendation, briefing, learning/approval). New devices are not enrolled automatically. No configured destination means no push. The model never chooses recipients.
 - **Dashboard versus interruptions:** Show validated relevant insights in Home Assistant. Push only according to category policy, urgency, importance, quiet hours and repeat suppression. Scheduled briefings follow user configuration.
 - **Installation:** Target Home Assistant-native onboarding and routine configuration with minimal terminal or file editing. Advanced configuration may remain available. Packaging must support the different Home Assistant installation environments where feasible.
@@ -42,8 +53,8 @@ Energy intelligence is a **future capability**, not one of the initial three pro
 
 ```text
 Permitted sources (HA states/history, weather, time, eventually calendar/transport/energy)
-  -> source validation, normalisation, provenance and freshness
-  -> deterministic relevance and candidate-situation selection
+  -> supported capabilities, source validation, normalisation, provenance and freshness
+  -> deterministic situation and claim eligibility, with relevant evidence selection
   -> compact, bounded snapshot for a local small model
   -> structured situation insight / recommendation / no-action proposal
   -> independent, evidence-grounded deterministic validation
@@ -52,7 +63,7 @@ Permitted sources (HA states/history, weather, time, eventually calendar/transpo
   -> [future] separately approved behaviour + fresh authorisation + controlled execution
 ```
 
-Models may **reason and propose**, not grant evidence, permissions or execution authority. Deterministic application code owns source exposure, deny precedence, snapshot constraints, evidence checks, relevance/notification eligibility, approvals, dispatch restrictions, fresh authorisation and confirmation. An approval is not an authorisation shortcut.
+Models may **reason and propose**, not grant evidence, permissions or execution authority. Deterministic application code owns source exposure, deny precedence, snapshot constraints, source trust, freshness, required evidence checks, relevance/notification eligibility, routing, consent enforcement, approvals, dispatch restrictions, fresh authorisation and confirmation. An approval is not an authorisation shortcut.
 
 ## Non-negotiable boundaries
 
@@ -78,7 +89,7 @@ The first learning stage proposes patterns and stores preferences only after con
 
 A first useful Home Intelligence release should:
 
-- Demonstrate **A, C and D** with realistic, permission-scoped, cross-source scenarios, including negative/no-insight cases.
+- Demonstrate **A, C and D** across realistic, permission-scoped household configurations, including negative/no-insight cases. The product demonstration spans all three scenarios. Each household can use the scenarios its evidence supports.
 - Produce at least one genuinely useful, evidence-backed recommendation for each scenario; merely echoing raw readings does not count.
 - Handle unavailable or old sources without inventing facts or disabling unrelated insights.
 - Run bounded scheduled and event-driven assessments; avoid repeated calls for unchanged uninteresting situations.
@@ -86,7 +97,7 @@ A first useful Home Intelligence release should:
 - Operate with a local small model on ordinary consumer hardware and measured resource use.
 - Make **zero unauthorised device-control requests**; automatic actions are out of scope for this milestone.
 
-Use a small evaluation dataset of real, sanitised cases and synthetic regression cases to record factual correctness, usefulness, relevance, notification rate, false positives and no-action behaviour. Set numeric quality targets from an observed baseline rather than inventing guarantees.
+Use a small evaluation dataset of real, sanitised cases and synthetic regression cases across different household configurations to record factual correctness, usefulness, relevance, notification rate, false positives and no-action behaviour. Set numeric quality targets from an observed baseline rather than inventing guarantees.
 
 ## Feature decision filter
 

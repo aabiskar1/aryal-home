@@ -12,6 +12,9 @@ temperature/humidity with separately scoped current Home Assistant weather and l
 informational insights or conditional requests to review missing context, never device actions.
 The lighting-specific context and validation described below retain their existing behaviour.
 
+The [adaptive room goal](#adaptive-room-assessment) uses one collected snapshot to establish
+independent deterministic findings and, where eligible, reuse the lighting assessment.
+
 The implementation separates context selection (`src/assessment/context.ts`), strict
 schemas, one-call Ollama reasoning, deterministic validation and pipeline coordination.
 The CLI uses the existing validated current-state/registry collector, entity policy,
@@ -114,3 +117,86 @@ The existing instruction-driven PR #14 `unresolved_illuminance_threshold` guard 
 unchanged, even when this separate advisory path has an approved threshold. Planning,
 readiness, fresh authorization and dispatch do not import assessment. Future milestones
 may add reviewed triggers and approval/notification workflows; they require separate scope.
+
+## Adaptive room assessment
+
+```sh
+npm run assess-home -- --area "Example Room" --goal adaptive_room
+```
+
+ARYAL collects current state and registry data once, loads the existing policy, resolves the room,
+and checks permission for supported sources. Only admitted room evidence and separately permitted
+installation weather can contribute. Evidence references are local to the invocation. An
+unavailable admitted source can explain a limitation. Denied sources are absent from findings,
+references, limitations and model context.
+
+- **Indoor temperature and relative humidity** are independent findings. Each requires a complete,
+  usable room profile that agrees after normalisation. `recently_reported` means recent Home
+  Assistant activity within the existing reporting window. The evidence names the basis
+  (`last_reported`, or `last_updated` when the report field is absent) and marks physical
+  measurement time as unknown. Last-known-only evidence is reported as a limitation.
+- **Temperature comparison** adds the existing advisory comparison tolerance when report activity
+  and one unambiguous, usable weather source support it. The weather temperature is attributed to
+  that source, whose geographic relevance to the home is unverified. Its humidity is optional.
+- **Lighting** uses the existing approved threshold, actual lux, usable light states and presence
+  rules. It can make one bounded lighting model attempt. Model configuration, request budget,
+  response rejection and transport failure are reported separately from evidence coverage.
+  Validated lighting advice uses opaque light references and preserves the need to confirm room use
+  when presence is unknown. A validated `no_action` applies only to the lighting situation.
+
+The result uses one `capturedAt` for deterministic findings. An optional model call can delay the
+response, and lighting evidence is rechecked before its recommendation is accepted. The
+environmental findings still describe the original snapshot. Environmental selection and
+configuration errors stay scoped to environmental coverage. Lighting selection and preference
+errors stay scoped to lighting. Shared collection, policy or room failures prevent assessment.
+
+| Coverage       | Meaning within the supported scope                                                                                                                                                        |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `unavailable`  | A trustworthy assessment could not be established, for example because collection, policy, or room resolution failed.                                                                     |
+| `no_evidence`  | No permitted supported source was found in the applicable scope.                                                                                                                          |
+| `insufficient` | Permitted supported sources exist, but no environmental finding or eligible lighting assessment is supported.                                                                             |
+| `partial`      | At least one finding or eligible lighting assessment is supported, with a scoped evidence or prerequisite gap elsewhere.                                                                  |
+| `supported`    | The indoor temperature, relative humidity, weather comparison and lighting evidence checks were sufficient. This describes evidence coverage even when the optional model is unavailable. |
+
+Coverage is scoped to these checks. A missing optional source records a limit on what can be
+concluded. It does not require a change to the household. Every result declares
+`executionAuthority: "none"`. Output includes only cited evidence, with no raw identifiers,
+area names, coordinates, configuration data, device commands or untrusted model rationale.
+
+Exit codes are `0` for at least one deterministic finding or validated lighting advice or
+`no_action`, `1` if no supported result exists, and `2` for invalid arguments. A
+validated `insufficient_context` alone exits `1`. The two other goals retain their existing
+output and exit codes.
+
+### Synthetic examples
+
+A temperature-only result includes the following finding and supporting evidence:
+
+```json
+{
+	"findings": [
+		{"kind": "indoor_temperature", "value": 23, "unit": "°C", "evidenceRefs": ["indoor_1"]}
+	],
+	"evidence": {
+		"indoor_1": {
+			"capability": "temperature",
+			"source": "home_assistant_state",
+			"scope": "room",
+			"freshnessBasis": "last_reported",
+			"freshness": "recently_reported",
+			"physicalMeasurementTime": "unknown"
+		}
+	},
+	"coverage": "partial",
+	"model": {"status": "not_called", "reason": "ineligible"},
+	"executionAuthority": "none"
+}
+```
+
+| Household evidence                                                   | Representative result fields                                                                                                                                                                                         |
+| -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Indoor temperature plus usable weather                               | Adds `{"kind":"temperature_comparison","relation":"indoor_warmer","weatherLocality":"unverified","evidenceRefs":["indoor_1","outdoor_temperature"]}`. The second reference identifies installation weather evidence. |
+| Eligible lighting only                                               | `{"coverage":"partial","findings":[],"model":{"status":"validated","outcome":"no_action"}}` for a validated lighting decision.                                                                                       |
+| Usable humidity and stale temperature                                | Reports an `indoor_relative_humidity` finding and `{"claim":"temperature","reason":"last_known_only"}`.                                                                                                              |
+| Environmental findings and eligible lighting during an Ollama outage | Retains the findings and returns `{"model":{"status":"unavailable"}}`.                                                                                                                                               |
+| A permitted temperature source with an invalid reading               | `{"coverage":"insufficient","findings":[]}`, with `{"claim":"temperature","reason":"invalid"}` and no model call.                                                                                                    |

@@ -1,5 +1,5 @@
 import type {AuditData} from '../audit/collection.js';
-import {discoverEntities, type DiscoveredEntity} from '../home-assistant/discovery.js';
+import type {DiscoveredEntity} from '../home-assistant/discovery.js';
 import {normalizeState} from '../home-assistant/state-normalizer.js';
 import {
 	historyTimestampSchema,
@@ -13,9 +13,13 @@ import {
 	thresholdPreferencesSchema,
 	type PreferenceSnapshot,
 } from '../lighting-thresholds/preferences.js';
-import {resolveThresholdRoom} from '../lighting-thresholds/room.js';
 import {toObservationState} from '../planning/observations.js';
-import {resolveEntityPolicy} from '../policy/resolver.js';
+import {
+	AssessmentSelectionLimitError,
+	isUnavailableState,
+	prepareAssessmentRoom,
+	type PreparedAssessmentRoom,
+} from './room.js';
 import {
 	assessmentContextSchema,
 	type AssessmentContext,
@@ -129,43 +133,32 @@ export const clockFor = (
 	};
 };
 
-/** Policy first, exact registry area membership, then a small name-free projection. */
-export const selectAssessmentContext = (input: {
-	data: AuditData;
-	area: string;
+type LightingContextInput = {
 	preferences: PreferenceSnapshot['preferences'];
 	location: LearningLocation | undefined;
 	now: number;
-}): SelectedAssessment => {
-	const {data, now} = input;
-	if (new Set(data.states.map((state) => state.entity_id)).size !== data.states.length) {
-		throw new Error('Duplicate state identity.');
-	}
+};
 
-	const room = resolveThresholdRoom(data, input.area);
-	const discovered = discoverEntities(data.states, data.registries);
-	const policy = resolveEntityPolicy(discovered, data.policy ?? {version: 1, allow: [], deny: []});
-	const permitted = discovered.filter(
-		(entity) =>
-			entity.metadata.status === 'available' &&
-			entity.metadata.areaId === room.areaId &&
-			policy.allowedEntityIds.has(entity.entityId) &&
-			!policy.deniedEntityIds.has(entity.entityId),
+export const selectAssessmentContext = (
+	input: LightingContextInput & {data: AuditData; area: string},
+): SelectedAssessment =>
+	projectLightingContext(prepareAssessmentRoom(input.data, input.area), input);
+
+export const projectLightingContext = (
+	room: PreparedAssessmentRoom,
+	input: LightingContextInput,
+): SelectedAssessment => {
+	const {now} = input;
+	const permitted = room.lighting.filter(
+		(entity) => !isUnavailableState(entity.homeAssistantState.state),
 	);
 	const lights = permitted.filter(
 		(entity) =>
 			entity.domain === 'light' && ['on', 'off'].includes(entity.homeAssistantState.state),
 	);
-	const candidates = permitted.filter((entity) => {
-		const normalized = normalizeState(entity);
-		return (
-			(entity.domain === 'sensor' && normalized.deviceClass === 'illuminance') ||
-			(entity.domain === 'binary_sensor' &&
-				['presence', 'occupancy'].includes(normalized.deviceClass ?? ''))
-		);
-	});
+	const candidates = permitted.filter((entity) => entity.domain !== 'light');
 	if (lights.length > 16 || candidates.length > 16) {
-		throw new Error('Complete assessment selection exceeds item limits.');
+		throw new AssessmentSelectionLimitError('Complete assessment selection exceeds item limits.');
 	}
 
 	const observations = candidates.map((entity, index) => observationFor(entity, index, now));

@@ -1,10 +1,12 @@
 import type {AuditData} from '../audit/collection.js';
-import {discoverEntities, type DiscoveredEntity} from '../home-assistant/discovery.js';
-import {normalizeState} from '../home-assistant/state-normalizer.js';
+import type {DiscoveredEntity} from '../home-assistant/discovery.js';
 import type {LearningLocation} from '../home-assistant/history-schemas.js';
-import {resolveEntityPolicy} from '../policy/resolver.js';
-import {resolveRegistryArea} from '../home-assistant/area.js';
 import {clockFor} from './context.js';
+import {
+	AssessmentSelectionLimitError,
+	prepareAssessmentRoom,
+	type PreparedAssessmentRoom,
+} from './room.js';
 import {
 	environmentReportingPolicySchema,
 	weatherUpdateFreshness,
@@ -94,67 +96,30 @@ const weatherFor = (
 	};
 };
 
-/**
- Static selector permission for read-only evidence, with unavailable values redacted entirely.
- The projection only allows availability diagnostics for explicitly selected unknown/unavailable
- observations. Disabled/incomplete metadata and every deny rule still use the shared resolver.
- It is never used for actionable states, and grants no control permission.
- */
-const observationExposure = (entities: DiscoveredEntity[], policy: AuditData['policy']) =>
-	resolveEntityPolicy(
-		entities.map((entity) => ({
-			...entity,
-			homeAssistantState: {...entity.homeAssistantState, state: 'read_only_availability'},
-		})),
-		policy ?? {version: 1, allow: [], deny: []},
-	);
-
-export const selectEnvironmentContext = (input: {
-	data: AuditData;
-	area: string;
+type EnvironmentContextInput = {
 	location: LearningLocation | undefined;
 	now: number;
 	reportingPolicy?: EnvironmentReportingPolicy | undefined;
-}): SelectedEnvironmentAssessment => {
-	const {data, now} = input;
-	if (new Set(data.states.map((state) => state.entity_id)).size !== data.states.length) {
-		throw new Error('Duplicate state identity.');
+};
+
+export const selectEnvironmentContext = (
+	input: EnvironmentContextInput & {data: AuditData; area: string},
+): SelectedEnvironmentAssessment =>
+	projectEnvironmentContext(prepareAssessmentRoom(input.data, input.area), input);
+
+export const projectEnvironmentContext = (
+	room: PreparedAssessmentRoom,
+	input: EnvironmentContextInput,
+): SelectedEnvironmentAssessment => {
+	const {now} = input;
+	if (room.indoor.length > 16) {
+		throw new AssessmentSelectionLimitError(
+			'Complete environmental selection exceeds item limits.',
+		);
 	}
 
 	const reportingPolicy = environmentReportingPolicySchema.parse(input.reportingPolicy ?? {});
-	const room = resolveRegistryArea(data.registries, input.area);
-	const discovered = discoverEntities(data.states, data.registries);
-	const candidates = discovered.filter((entity) => {
-		if (entity.domain === 'weather') {
-			return true;
-		}
-
-		const {deviceClass} = normalizeState(entity);
-		return (
-			(entity.domain === 'sensor' &&
-				(deviceClass === 'temperature' || deviceClass === 'humidity')) ||
-			(entity.domain === 'binary_sensor' &&
-				(deviceClass === 'occupancy' || deviceClass === 'presence'))
-		);
-	});
-	const exposure = observationExposure(candidates, data.policy);
-	const permitted = candidates.filter(
-		(entity) =>
-			entity.metadata.status === 'available' &&
-			exposure.allowedEntityIds.has(entity.entityId) &&
-			!exposure.deniedEntityIds.has(entity.entityId),
-	);
-	const indoor = permitted.filter(
-		(entity) =>
-			entity.domain !== 'weather' &&
-			entity.metadata.status === 'available' &&
-			entity.metadata.areaId === room.area_id,
-	);
-	if (indoor.length > 16) {
-		throw new Error('Complete environmental selection exceeds item limits.');
-	}
-
-	const observations = indoor.map((entity, index) =>
+	const observations = room.indoor.map((entity, index) =>
 		indoorEnvironmentFor(entity, index, now, reportingPolicy),
 	);
 	const context = environmentContextSchema.parse({
@@ -164,11 +129,7 @@ export const selectEnvironmentContext = (input: {
 		capturedAt: new Date(now).toISOString(),
 		states: [],
 		observations,
-		outdoorWeather: weatherFor(
-			permitted.filter((entity) => entity.domain === 'weather'),
-			now,
-			reportingPolicy,
-		),
+		outdoorWeather: weatherFor(room.weather, now, reportingPolicy),
 		preference: {status: 'unknown', source: 'environment_preferences_not_configured'},
 		clock: clockFor(now, input.location),
 		presence: environmentPresenceFrom(observations, now),

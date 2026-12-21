@@ -1,8 +1,14 @@
+import {Buffer} from 'node:buffer';
+import {constants} from 'node:fs';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {collectAuditData, type AuditData} from '../src/audit/collection.js';
 import {runAssessmentCli} from '../src/cli/assess-home.js';
 import {loadEntityPolicy} from '../src/config/policy.js';
 import {getHomeAssistantRegistries} from '../src/home-assistant/registry-client.js';
+import {resolveRegistryArea} from '../src/home-assistant/area.js';
+import {discoverEntities} from '../src/home-assistant/discovery.js';
+import {readThresholdPreferences} from '../src/lighting-thresholds/preferences.js';
+import {resolveEntityPolicy} from '../src/policy/resolver.js';
 import {addEntity, assessmentData, now, preferences, proposal} from './assessment-fixture.js';
 import {
 	environmentData,
@@ -13,6 +19,26 @@ import {
 	temperatureId,
 } from './environment-fixture.js';
 import {historical, location, sensorId} from './lighting-learning-fixture.js';
+
+const files = vi.hoisted(() => ({
+	open: vi.fn(),
+	rename: vi.fn(),
+	unlink: vi.fn(),
+	writeFile: vi.fn(),
+}));
+vi.mock('node:fs/promises', () => files);
+vi.mock(import('../src/home-assistant/discovery.js'), async (original) => {
+	const module = await original();
+	return {...module, discoverEntities: vi.fn(module.discoverEntities)};
+});
+vi.mock(import('../src/home-assistant/area.js'), async (original) => {
+	const module = await original();
+	return {...module, resolveRegistryArea: vi.fn(module.resolveRegistryArea)};
+});
+vi.mock(import('../src/policy/resolver.js'), async (original) => {
+	const module = await original();
+	return {...module, resolveEntityPolicy: vi.fn(module.resolveEntityPolicy)};
+});
 
 const http = vi.hoisted(() => ({get: vi.fn(), json: vi.fn(), post: vi.fn()}));
 vi.mock('got', () => ({default: {extend: () => ({get: http.get, post: http.post})}}));
@@ -240,4 +266,89 @@ describe('timestamp isolation through production state collection', () => {
 		});
 		expect(chat).not.toHaveBeenCalled();
 	});
+});
+
+describe('adaptive room through production state collection', () => {
+	it('collects and prepares once, uses read-only preferences, and makes only one lighting attempt', async () => {
+		const data = environmentData();
+		const original = structuredClone(data);
+		http.json.mockResolvedValue(data.states);
+		vi.mocked(loadEntityPolicy).mockResolvedValue(data.policy!);
+		vi.mocked(getHomeAssistantRegistries).mockResolvedValue(data.registries);
+		const content = Buffer.from(JSON.stringify(preferences));
+		const preferenceFile = {
+			stat: vi.fn(async () => ({isFile: () => true, nlink: 1, size: content.length})),
+			read: vi.fn(async (buffer: Uint8Array) => ({bytesRead: content.copy(buffer)})),
+			close: vi.fn(async () => undefined),
+			writeFile: vi.fn(),
+		};
+		files.open.mockResolvedValue(preferenceFile);
+		const read = vi.fn(readThresholdPreferences);
+		const getLocation = vi.fn(async () => location);
+		const chat = vi.fn(async () => JSON.stringify(proposal()));
+
+		const result = await runAssessmentCli(['--area', 'Example Room', '--goal', 'adaptive_room'], {
+			collect: collectAuditData,
+			read,
+			location: getLocation,
+			chat,
+			config: () => ({model: 'example-model', maxRequestBytes: 24_576}),
+			now: () => now,
+		});
+
+		expect(result.exitCode).toBe(0);
+		expect(JSON.parse(result.output) as unknown).toMatchObject({
+			capturedAt: new Date(now).toISOString(),
+			coverage: 'supported',
+			model: {status: 'validated', outcome: 'lighting_advice'},
+			executionAuthority: 'none',
+		});
+		expect(result.output).not.toMatch(
+			/entityId|target|proposedAction|turn_on|Example Room|Example Lamp|example-assessment-token/v,
+		);
+		expect(chat).toHaveBeenCalledTimes(1);
+		expect(read).toHaveBeenCalledTimes(1);
+		expect(getLocation).toHaveBeenCalledTimes(1);
+		expect(http.get).toHaveBeenCalledExactlyOnceWith('states');
+		expect(http.post).not.toHaveBeenCalled();
+		expect(getHomeAssistantRegistries).toHaveBeenCalledTimes(1);
+		expect(loadEntityPolicy).toHaveBeenCalledTimes(1);
+		expect(discoverEntities).toHaveBeenCalledTimes(1);
+		expect(resolveRegistryArea).toHaveBeenCalledTimes(1);
+		expect(resolveEntityPolicy).toHaveBeenCalledTimes(1);
+		expect(files.open).toHaveBeenCalledExactlyOnceWith(
+			'config/lighting-thresholds.json',
+			constants.O_RDONLY + constants.O_NOFOLLOW,
+		);
+		expect(preferenceFile.writeFile).not.toHaveBeenCalled();
+		expect(files.rename).not.toHaveBeenCalled();
+		expect(files.unlink).not.toHaveBeenCalled();
+		expect(files.writeFile).not.toHaveBeenCalled();
+		expect(data).toEqual(original);
+	});
+
+	it.each(['invalid states', 'unreadable policy'] as const)(
+		'fails closed before inference for %s',
+		async (failure) => {
+			const data = environmentData();
+			if (failure === 'invalid states') {
+				Object.assign(stateFor(data, temperatureId), {attributes: null});
+			} else {
+				vi.mocked(loadEntityPolicy).mockRejectedValueOnce(
+					new Error('private example policy error'),
+				);
+			}
+
+			const {result, output, chat} = await run(data, proposal(), 'adaptive_room');
+			expect(result.exitCode).toBe(1);
+			expect(output).toMatchObject({
+				coverage: 'unavailable',
+				findings: [],
+				model: {status: 'not_called'},
+				executionAuthority: 'none',
+			});
+			expect(chat).not.toHaveBeenCalled();
+			expect(result.output).not.toContain('private example policy error');
+		},
+	);
 });

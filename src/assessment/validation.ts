@@ -1,6 +1,11 @@
-import {evaluateDarkness, MAX_MEASUREMENT_AGE_MS} from '../lighting-thresholds/evaluation.js';
+import {evaluateDarkness} from '../lighting-thresholds/evaluation.js';
 import {getSupportedActions} from '../home-assistant/capabilities.js';
-import {evidenceStatus, presenceFrom, type SelectedAssessment} from './context.js';
+import {
+	evidenceStatus,
+	isAssessmentSnapshotCurrent,
+	presenceFrom,
+	type SelectedAssessment,
+} from './context.js';
 import type {AssessmentContext, AssessmentProposal} from './schemas.js';
 
 export type AssessmentIssue =
@@ -35,11 +40,7 @@ export type AssessmentDecision = {
 
 const darknessEvidence = (context: AssessmentContext, now: number) => {
 	const issues: AssessmentIssue[] = [];
-	if (
-		now < Date.parse(context.capturedAt) ||
-		now - Date.parse(context.capturedAt) > MAX_MEASUREMENT_AGE_MS ||
-		!Number.isFinite(now)
-	) {
+	if (!isAssessmentSnapshotCurrent(Date.parse(context.capturedAt), now)) {
 		issues.push('stale_snapshot');
 	}
 

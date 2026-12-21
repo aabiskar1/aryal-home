@@ -3,7 +3,12 @@ import type {AuditData} from '../audit/collection.js';
 import type {LearningLocation} from '../home-assistant/history-schemas.js';
 import type {PreferenceSnapshot} from '../lighting-thresholds/preferences.js';
 import type {OllamaChatTransport} from '../ollama/client.js';
-import {clockFor, projectLightingContext} from './context.js';
+import {
+	clockFor,
+	isAssessmentSnapshotCurrent,
+	projectLightingContext,
+	projectLightStates,
+} from './context.js';
 import {projectEnvironmentContext} from './environment-context.js';
 import {
 	environmentReportingPolicySchema,
@@ -24,6 +29,7 @@ type Reading =
 	{kind: 'indoor_temperature'; unit: '°C'} | {kind: 'indoor_relative_humidity'; unit: '%'};
 type Finding = (
 	| (Reading & {value: number})
+	| {kind: 'light_state_summary'; onCount: number; offCount: number}
 	| {
 			kind: 'temperature_comparison';
 			relation: 'indoor_warmer' | 'indoor_cooler' | 'similar';
@@ -49,14 +55,22 @@ type Evidence =
 			physicalMeasurementTime: 'unknown';
 	  }
 	| {
-			capability: 'light_state' | 'illuminance' | 'presence' | 'occupancy';
+			capability: 'light_state';
 			source: 'home_assistant_state';
 			scope: 'room';
-			freshnessBasis: 'snapshot' | 'last_changed';
+			freshnessBasis: 'snapshot';
+			state: 'on' | 'off';
+	  }
+	| {
+			capability: 'illuminance' | 'presence' | 'occupancy';
+			source: 'home_assistant_state';
+			scope: 'room';
+			freshnessBasis: 'last_changed';
 	  }
 	| {capability: 'darkness_threshold'; source: 'approved_room_preference'; scope: 'room'};
 
-type Claim = 'room' | 'temperature' | 'humidity' | 'weather_comparison' | 'lighting';
+type Claim =
+	'room' | 'temperature' | 'humidity' | 'weather_comparison' | 'light_states' | 'lighting';
 type LimitationReason =
 	| 'no_permitted_source'
 	| 'last_known_only'
@@ -283,8 +297,55 @@ const lightingLimitation = (
 	return 'missing_prerequisite';
 };
 
+const addLightStateFinding = (
+	room: PreparedAssessmentRoom,
+	lights: ReturnType<typeof projectLightStates>,
+	result: AdaptiveRoomResult,
+): void => {
+	const observedIds = new Set(lights.targets.values());
+	const permittedSources = room.lighting.filter((entity) => entity.domain === 'light');
+	const limitations = new Set<LimitationReason>();
+	if (permittedSources.length === 0) {
+		limitations.add('no_permitted_source');
+	}
+
+	for (const source of permittedSources) {
+		if (!observedIds.has(source.entityId)) {
+			limitations.add(
+				isUnavailableState(source.homeAssistantState.state) ? 'unavailable' : 'invalid',
+			);
+		}
+	}
+
+	for (const reason of limitations) {
+		result.limitations.push({claim: 'light_states', reason});
+	}
+
+	if (lights.states.length === 0) {
+		return;
+	}
+
+	const onCount = lights.states.filter((light) => light.state === 'on').length;
+	result.findings.push({
+		kind: 'light_state_summary',
+		onCount,
+		offCount: lights.states.length - onCount,
+		evidenceRefs: lights.states.map((light) => light.ref),
+	});
+	for (const {ref, source, state} of lights.states) {
+		result.evidence[ref] = {
+			capability: 'light_state',
+			source,
+			scope: 'room',
+			freshnessBasis: 'snapshot',
+			state,
+		};
+	}
+};
+
 const addLightingResult = async (
 	room: PreparedAssessmentRoom,
+	lights: ReturnType<typeof projectLightStates>,
 	input: AssessmentInputs,
 	result: AdaptiveRoomResult,
 ): Promise<void> => {
@@ -303,11 +364,15 @@ const addLightingResult = async (
 
 	let selected;
 	try {
-		selected = projectLightingContext(room, {
-			preferences,
-			location: undefined,
-			now: input.capturedAt,
-		});
+		selected = projectLightingContext(
+			room,
+			{
+				preferences,
+				location: undefined,
+				now: input.capturedAt,
+			},
+			lights,
+		);
 	} catch (error) {
 		if (!(error instanceof AssessmentSelectionLimitError)) {
 			throw error;
@@ -381,15 +446,6 @@ const addLightingResult = async (
 			};
 		}
 
-		for (const ref of lightRefs) {
-			result.evidence[ref] = {
-				capability: 'light_state',
-				source: 'home_assistant_state',
-				scope: 'room',
-				freshnessBasis: 'snapshot',
-			};
-		}
-
 		result.evidence.approved_threshold = {
 			capability: 'darkness_threshold',
 			source: 'approved_room_preference',
@@ -411,6 +467,38 @@ const addLightingResult = async (
 	}
 };
 
+const assessRoomLighting = async (
+	room: PreparedAssessmentRoom,
+	input: AssessmentInputs,
+	result: AdaptiveRoomResult,
+): Promise<void> => {
+	if (!isAssessmentSnapshotCurrent(input.capturedAt, input.now())) {
+		result.limitations.push(
+			{claim: 'light_states', reason: 'stale'},
+			{claim: 'lighting', reason: 'stale'},
+		);
+		return;
+	}
+
+	let lights;
+	try {
+		lights = projectLightStates(room, input.capturedAt, 'trusted_snapshot');
+	} catch (error) {
+		if (!(error instanceof AssessmentSelectionLimitError)) {
+			throw error;
+		}
+
+		result.limitations.push(
+			{claim: 'light_states', reason: 'selection_limit'},
+			{claim: 'lighting', reason: 'selection_limit'},
+		);
+		return;
+	}
+
+	addLightStateFinding(room, lights, result);
+	await addLightingResult(room, lights, input, result);
+};
+
 export const assessRoom = async (input: AssessmentInputs): Promise<AdaptiveRoomResult> => {
 	const room = prepareAssessmentRoom(input.data, input.area);
 	const result: AdaptiveRoomResult = {
@@ -428,7 +516,7 @@ export const assessRoom = async (input: AssessmentInputs): Promise<AdaptiveRoomR
 	}
 
 	addEnvironmentFindings(room, input, result);
-	await addLightingResult(room, input, result);
+	await assessRoomLighting(room, input, result);
 	const hasEligibleLighting = result.limitations.every(
 		(limitation) => limitation.claim !== 'lighting',
 	);

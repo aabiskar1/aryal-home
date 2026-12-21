@@ -9,7 +9,14 @@ import {resolveRegistryArea} from '../src/home-assistant/area.js';
 import {discoverEntities} from '../src/home-assistant/discovery.js';
 import {readThresholdPreferences} from '../src/lighting-thresholds/preferences.js';
 import {resolveEntityPolicy} from '../src/policy/resolver.js';
-import {addEntity, assessmentData, now, preferences, proposal} from './assessment-fixture.js';
+import {
+	addEntity,
+	assessmentData,
+	now,
+	preferences,
+	presenceId,
+	proposal,
+} from './assessment-fixture.js';
 import {
 	environmentData,
 	environmentProposal,
@@ -325,6 +332,50 @@ describe('adaptive room through production state collection', () => {
 		expect(files.unlink).not.toHaveBeenCalled();
 		expect(files.writeFile).not.toHaveBeenCalled();
 		expect(data).toEqual(original);
+	});
+
+	it('reports only observed light states with last-known indoor readings, usable weather and stale lux', async () => {
+		const data = environmentData();
+		data.states = data.states.filter((state) => state.entity_id !== presenceId);
+		for (const id of [temperatureId, humidityId, sensorId]) {
+			const state = stateFor(data, id);
+			state.last_changed = '2026-10-10T16:00:00Z';
+			state.last_updated = state.last_changed;
+		}
+
+		addEntity(data, historical('light.example_second', 'on', '2026-10-10T10:00:00Z'));
+		const {result, output, chat} = await run(data, proposal(), 'adaptive_room');
+		expect(result.exitCode).toBe(0);
+		expect(output).toMatchObject({
+			coverage: 'partial',
+			findings: [
+				{
+					kind: 'light_state_summary',
+					onCount: 1,
+					offCount: 1,
+					evidenceRefs: ['light_1', 'light_2'],
+				},
+			],
+			evidence: {
+				light_1: {capability: 'light_state', freshnessBasis: 'snapshot', state: 'off'},
+				light_2: {capability: 'light_state', freshnessBasis: 'snapshot', state: 'on'},
+			},
+			limitations: [
+				{claim: 'temperature', reason: 'last_known_only'},
+				{claim: 'humidity', reason: 'last_known_only'},
+				{claim: 'weather_comparison', reason: 'missing_prerequisite'},
+				{claim: 'lighting', reason: 'stale'},
+			],
+			model: {status: 'not_called', reason: 'ineligible'},
+			executionAuthority: 'none',
+		});
+		expect(output).not.toHaveProperty('lightingAdvice');
+		expect(chat).not.toHaveBeenCalled();
+		expect(getHomeAssistantRegistries).toHaveBeenCalledTimes(1);
+		expect(loadEntityPolicy).toHaveBeenCalledTimes(1);
+		expect(discoverEntities).toHaveBeenCalledTimes(1);
+		expect(resolveRegistryArea).toHaveBeenCalledTimes(1);
+		expect(resolveEntityPolicy).toHaveBeenCalledTimes(1);
 	});
 
 	it.each(['invalid states', 'unreadable policy'] as const)(

@@ -144,20 +144,67 @@ export const selectAssessmentContext = (
 ): SelectedAssessment =>
 	projectLightingContext(prepareAssessmentRoom(input.data, input.area), input);
 
+type ProjectedLightStates = {
+	states: AssessmentContext['states'];
+	targets: SelectedAssessment['targets'];
+};
+
+export const projectLightStates = (
+	room: PreparedAssessmentRoom,
+	capturedAt: number,
+	mode: 'binary' | 'trusted_snapshot' = 'binary',
+): ProjectedLightStates => {
+	const lights = room.lighting.flatMap((entity) => {
+		const {state} = entity.homeAssistantState;
+		return entity.domain === 'light' && (state === 'on' || state === 'off')
+			? [{entity, state} as const]
+			: [];
+	});
+	if (lights.length > 16) {
+		throw new AssessmentSelectionLimitError('Complete assessment selection exceeds item limits.');
+	}
+
+	const states: AssessmentContext['states'] = [];
+	const targets = new Map<string, string>();
+	const observedAt = new Date(capturedAt).toISOString();
+	for (const {entity, state} of lights) {
+		const original = entity.homeAssistantState;
+		if (
+			mode === 'trusted_snapshot' &&
+			(original.attributes.restored === true || !areStateTimestampsValid(original, capturedAt))
+		) {
+			continue;
+		}
+
+		const ref = `light_${states.length + 1}`;
+		states.push({
+			ref,
+			source: 'home_assistant_state',
+			state,
+			observedAt,
+			supportedActions: ['turn_on'],
+		});
+		targets.set(ref, entity.entityId);
+	}
+
+	return {states, targets};
+};
+
+export const isAssessmentSnapshotCurrent = (capturedAt: number, now: number): boolean => {
+	const age = now - capturedAt;
+	return Number.isFinite(age) && age >= 0 && age <= MAX_MEASUREMENT_AGE_MS;
+};
+
 export const projectLightingContext = (
 	room: PreparedAssessmentRoom,
 	input: LightingContextInput,
+	lights = projectLightStates(room, input.now),
 ): SelectedAssessment => {
 	const {now} = input;
-	const permitted = room.lighting.filter(
-		(entity) => !isUnavailableState(entity.homeAssistantState.state),
+	const candidates = room.lighting.filter(
+		(entity) => entity.domain !== 'light' && !isUnavailableState(entity.homeAssistantState.state),
 	);
-	const lights = permitted.filter(
-		(entity) =>
-			entity.domain === 'light' && ['on', 'off'].includes(entity.homeAssistantState.state),
-	);
-	const candidates = permitted.filter((entity) => entity.domain !== 'light');
-	if (lights.length > 16 || candidates.length > 16) {
+	if (candidates.length > 16) {
 		throw new AssessmentSelectionLimitError('Complete assessment selection exceeds item limits.');
 	}
 
@@ -170,13 +217,7 @@ export const projectLightingContext = (
 		goal: 'lighting_comfort',
 		scope: 'selected_area',
 		capturedAt,
-		states: lights.map((entity, index) => ({
-			ref: `light_${index + 1}`,
-			source: 'home_assistant_state',
-			state: entity.homeAssistantState.state,
-			observedAt: capturedAt,
-			supportedActions: ['turn_on'],
-		})),
+		states: lights.states,
 		observations,
 		preference:
 			threshold === undefined
@@ -187,6 +228,6 @@ export const projectLightingContext = (
 	});
 	return {
 		context,
-		targets: new Map(lights.map((entity, index) => [`light_${index + 1}`, entity.entityId])),
+		targets: lights.targets,
 	};
 };

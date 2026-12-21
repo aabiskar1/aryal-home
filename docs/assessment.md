@@ -138,25 +138,42 @@ references, limitations and model context.
 - **Temperature comparison** adds the existing advisory comparison tolerance when report activity
   and one unambiguous, usable weather source support it. The weather temperature is attributed to
   that source, whose geographic relevance to the home is unverified. Its humidity is optional.
-- **Lighting** uses the existing approved threshold, actual lux, usable light states and presence
+- **Observed light states** produce a deterministic `light_state_summary` when at least one
+  permitted light entity reports a trustworthy binary state. Each cited evidence record contains
+  its `on` or `off` state with snapshot provenance. An old change time is acceptable when the
+  timestamp metadata is valid. Restored states and states with malformed, out-of-order or future
+  timestamps are excluded, including when a supplied report is invalid. A missing optional report
+  is allowed. This finding uses the same snapshot as lighting advice and needs no lux, threshold,
+  presence, weather or model.
+- **Lighting advice** uses the existing approved threshold, actual lux, usable light states and presence
   rules. It can make one bounded lighting model attempt. Model configuration, request budget,
   response rejection and transport failure are reported separately from evidence coverage.
   Validated lighting advice uses opaque light references and preserves the need to confirm room use
   when presence is unknown. A validated `no_action` applies only to the lighting situation.
 
-The result uses one `capturedAt` for deterministic findings. An optional model call can delay the
-response, and lighting evidence is rechecked before its recommendation is accepted. The
-environmental findings still describe the original snapshot. Environmental selection and
-configuration errors stay scoped to environmental coverage. Lighting selection and preference
-errors stay scoped to lighting. Shared collection, policy or room failures prevent assessment.
+Light-state counts describe observed Home Assistant **entities**. A group and an individual
+entity may overlap and each contribute one state. The validated registry metadata used here
+resolves identity and room membership. The assessment does not expand group membership
+or infer unique bulbs, physical fixtures, device reachability, recent physical changes, lighting
+need, occupancy, energy waste or intent. If every observed entity reports off, the result applies
+only to those entities.
 
-| Coverage       | Meaning within the supported scope                                                                                                                                                        |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `unavailable`  | A trustworthy assessment could not be established, for example because collection, policy, or room resolution failed.                                                                     |
-| `no_evidence`  | No permitted supported source was found in the applicable scope.                                                                                                                          |
-| `insufficient` | Permitted supported sources exist, but no environmental finding or eligible lighting assessment is supported.                                                                             |
-| `partial`      | At least one finding or eligible lighting assessment is supported, with a scoped evidence or prerequisite gap elsewhere.                                                                  |
-| `supported`    | The indoor temperature, relative humidity, weather comparison and lighting evidence checks were sufficient. This describes evidence coverage even when the optional model is unavailable. |
+The result uses one `capturedAt` for deterministic findings. An optional model call can delay the
+response, and lighting evidence is rechecked before its recommendation is accepted. Deterministic
+findings still describe the original snapshot. Each assessment uses the existing complete
+selection limit of 16 binary light candidates. Exceeding it withholds the summary and lighting
+advice. An excessive illuminance or presence selection withholds lighting advice independently.
+Unavailable or invalid admitted light sources contribute a `light_states` limitation and do not
+enter either count. Environmental selection and configuration errors stay scoped to environmental
+coverage. Shared collection, policy or room failures prevent assessment.
+
+| Coverage       | Meaning within the supported scope                                                                                                                                                                     |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `unavailable`  | A trustworthy assessment could not be established, for example because collection, policy, or room resolution failed.                                                                                  |
+| `no_evidence`  | No permitted supported source was found in the applicable scope.                                                                                                                                       |
+| `insufficient` | Permitted supported sources exist, but no deterministic finding or eligible lighting assessment is supported.                                                                                          |
+| `partial`      | At least one finding or eligible lighting assessment is supported, with a scoped evidence or prerequisite gap elsewhere.                                                                               |
+| `supported`    | The indoor temperature, relative humidity, weather comparison, light-state and lighting evidence checks were sufficient. This describes evidence coverage even when the optional model is unavailable. |
 
 Coverage is scoped to these checks. A missing optional source records a limit on what can be
 concluded. It does not require a change to the household. Every result declares
@@ -196,7 +213,47 @@ A temperature-only result includes the following finding and supporting evidence
 | Household evidence                                                   | Representative result fields                                                                                                                                                                                         |
 | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Indoor temperature plus usable weather                               | Adds `{"kind":"temperature_comparison","relation":"indoor_warmer","weatherLocality":"unverified","evidenceRefs":["indoor_1","outdoor_temperature"]}`. The second reference identifies installation weather evidence. |
-| Eligible lighting only                                               | `{"coverage":"partial","findings":[],"model":{"status":"validated","outcome":"no_action"}}` for a validated lighting decision.                                                                                       |
+| Eligible lighting only                                               | Includes a `light_state_summary` alongside `{"model":{"status":"validated","outcome":"no_action"}}` for a validated lighting decision.                                                                               |
 | Usable humidity and stale temperature                                | Reports an `indoor_relative_humidity` finding and `{"claim":"temperature","reason":"last_known_only"}`.                                                                                                              |
 | Environmental findings and eligible lighting during an Ollama outage | Retains the findings and returns `{"model":{"status":"unavailable"}}`.                                                                                                                                               |
 | A permitted temperature source with an invalid reading               | `{"coverage":"insufficient","findings":[]}`, with `{"claim":"temperature","reason":"invalid"}` and no model call.                                                                                                    |
+
+With two trustworthy light entities and stale illuminance, the result can include:
+
+```json
+{
+	"coverage": "partial",
+	"findings": [
+		{
+			"kind": "light_state_summary",
+			"onCount": 1,
+			"offCount": 1,
+			"evidenceRefs": ["light_1", "light_2"]
+		}
+	],
+	"evidence": {
+		"light_1": {
+			"capability": "light_state",
+			"source": "home_assistant_state",
+			"scope": "room",
+			"freshnessBasis": "snapshot",
+			"state": "off"
+		},
+		"light_2": {
+			"capability": "light_state",
+			"source": "home_assistant_state",
+			"scope": "room",
+			"freshnessBasis": "snapshot",
+			"state": "on"
+		}
+	},
+	"limitations": [
+		{"claim": "temperature", "reason": "last_known_only"},
+		{"claim": "humidity", "reason": "last_known_only"},
+		{"claim": "weather_comparison", "reason": "missing_prerequisite"},
+		{"claim": "lighting", "reason": "stale"}
+	],
+	"model": {"status": "not_called", "reason": "ineligible"},
+	"executionAuthority": "none"
+}
+```

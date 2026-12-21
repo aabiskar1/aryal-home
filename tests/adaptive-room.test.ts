@@ -60,6 +60,28 @@ const semanticFindings = (output: Output) =>
 		evidence: evidenceRefs.map((ref) => output.evidence[ref]),
 	}));
 
+const expectLightSummary = (output: Output, onCount: number, offCount: number) => {
+	const summaries = output.findings.filter((finding) => finding.kind === 'light_state_summary');
+	expect(summaries).toHaveLength(1);
+	const summary = summaries[0]!;
+	expect(summary).toMatchObject({onCount, offCount});
+	expect(summary.evidenceRefs).toHaveLength(onCount + offCount);
+	expect(new Set(summary.evidenceRefs).size).toBe(onCount + offCount);
+	const refsOn = summary.evidenceRefs.filter((ref) => {
+		const source = output.evidence[ref];
+		expect(source).toMatchObject({
+			capability: 'light_state',
+			source: 'home_assistant_state',
+			scope: 'room',
+			freshnessBasis: 'snapshot',
+		});
+		expect(source?.capability === 'light_state' && ['on', 'off'].includes(source.state)).toBe(true);
+		return source?.capability === 'light_state' && source.state === 'on';
+	});
+	expect(refsOn).toHaveLength(onCount);
+	return summary;
+};
+
 describe('deterministic adaptive room evidence', () => {
 	it.each([
 		{ids: [temperatureId], findings: ['indoor_temperature']},
@@ -269,37 +291,258 @@ describe('deterministic adaptive room evidence', () => {
 
 	it('reports a stale snapshot without establishing as-of findings', async () => {
 		const clock = vi.fn(() => now + 301_000).mockReturnValueOnce(now);
-		const {output, result} = await assess(keeping(temperatureId), {now: clock});
+		const {output, result, deps} = await assess(keeping(temperatureId, lightId), {now: clock});
 		expect(result.exitCode).toBe(1);
 		expect(output.findings).toEqual([]);
 		expect(output.limitations).toContainEqual({claim: 'temperature', reason: 'stale'});
+		expect(output.limitations).toContainEqual({claim: 'light_states', reason: 'stale'});
+		expect(deps.chat).not.toHaveBeenCalled();
 	});
+});
+
+describe('deterministic light-state summary', () => {
+	it.each([
+		{states: ['on'], on: 1, off: 0},
+		{states: ['off'], on: 0, off: 1},
+		{states: ['on', 'off', 'on'], on: 2, off: 1},
+		{states: ['off', 'off'], on: 0, off: 2},
+	])(
+		'counts observed light entities reporting $states without any other evidence',
+		async ({states, on, off}) => {
+			const data = keeping();
+			for (const [index, state] of states.entries()) {
+				addEntity(
+					data,
+					historical(`light.example_observed_${index}`, state, '2026-10-09T10:00:00Z'),
+				);
+			}
+
+			const {output, result, deps} = await assess(data);
+			expect(result.exitCode).toBe(0);
+			expect(output.coverage).toBe('partial');
+			expect(output.findings).toHaveLength(1);
+			expectLightSummary(output, on, off);
+			expect(output.lightingAdvice).toBeUndefined();
+			expect(output.model).toEqual({status: 'not_called', reason: 'ineligible'});
+			expect(deps.config).not.toHaveBeenCalled();
+			expect(deps.chat).not.toHaveBeenCalled();
+		},
+	);
+
+	it.each([
+		{state: 'unknown', reason: 'unavailable'},
+		{state: 'unavailable', reason: 'unavailable'},
+		{state: 'standby', reason: 'invalid'},
+	])(
+		'withholds a summary when the only permitted light reports $state',
+		async ({state, reason}) => {
+			const data = keeping(lightId);
+			stateFor(data, lightId).state = state;
+			const {output, result, deps} = await assess(data);
+			expect(result.exitCode).toBe(1);
+			expect(output).toMatchObject({coverage: 'insufficient', findings: [], evidence: {}});
+			expect(output.limitations).toContainEqual({claim: 'light_states', reason});
+			expect(deps.chat).not.toHaveBeenCalled();
+		},
+	);
+
+	it('counts only trustworthy binary states and reports gaps for admitted lights', async () => {
+		const data = keeping(lightId);
+		const staleActivity = '2026-10-08T10:00:00Z';
+		const valid = stateFor(data, lightId);
+		valid.last_changed = staleActivity;
+		valid.last_updated = staleActivity;
+		valid.last_reported = staleActivity;
+		const excluded = [
+			historical('light.example_unknown', 'unknown'),
+			historical('light.example_unavailable', 'unavailable'),
+			historical('light.example_restored', 'on', undefined, {restored: true}),
+			{...historical('light.example_bad_report', 'on'), last_reported: null},
+			{...historical('light.example_bad_update', 'on'), last_updated: 'not-a-date'},
+			{...historical('light.example_future', 'on'), last_updated: '2026-10-10T20:00:01Z'},
+		];
+		for (const state of excluded) {
+			addEntity(data, state);
+		}
+
+		const {output, result} = await assess(data);
+		expect(output.coverage).toBe('partial');
+		expectLightSummary(output, 0, 1);
+		expect(output.limitations).toContainEqual({claim: 'light_states', reason: 'unavailable'});
+		expect(output.limitations).toContainEqual({claim: 'light_states', reason: 'invalid'});
+		for (const {entity_id: id} of excluded) {
+			expect(result.output).not.toContain(id);
+		}
+	});
+
+	it('keeps restored and malformed lights out of the shared projection and advice references', async () => {
+		const data = keeping(...lightingIds);
+		stateFor(data, lightId).state = 'on';
+		addEntity(data, historical('light.example_other', 'off'));
+		// Place excluded lights first to exercise reference allocation.
+		addEntity(data, historical('light.example_restored', 'off', undefined, {restored: true}));
+		addEntity(data, {...historical('light.example_bad_report', 'off'), last_reported: null});
+		data.states = [...data.states.slice(-2), ...data.states.slice(0, -2)];
+		const chat = vi.fn<AssessmentDependencies['chat']>(async () =>
+			JSON.stringify({...proposal(), actions: [{lightRef: 'light_2', action: 'turn_on'}]}),
+		);
+
+		const {output} = await assess(data, {chat});
+		const summary = expectLightSummary(output, 1, 1);
+		const offRef = summary.evidenceRefs.find((ref) => {
+			const source = output.evidence[ref];
+			return source?.capability === 'light_state' && source.state === 'off';
+		});
+		expect(output.lightingAdvice?.lightRefs).toEqual([offRef]);
+		expect(output.limitations).toContainEqual({claim: 'light_states', reason: 'invalid'});
+		expect(chat).toHaveBeenCalledTimes(1);
+
+		const request = chat.mock.calls[0]?.[0];
+		const message = request?.messages.find((item) => item.role === 'user');
+		expect(JSON.parse(message!.content) as unknown).toMatchObject({
+			states: summary.evidenceRefs.map((ref) => ({ref, state: ref === offRef ? 'off' : 'on'})),
+		});
+	});
+
+	it('excludes denied, disabled, incomplete and different-room lights from the observed scope', async () => {
+		const baseline = await assess(keeping(lightId));
+		const data = keeping(lightId);
+		const registries = registriesFor(data);
+		registries.areas.push({
+			area_id: 'example_other_room',
+			name: 'Example Other Room',
+			aliases: [],
+			labels: [],
+		});
+		addEntity(data, historical('light.example_denied', 'on'));
+		addEntity(data, historical('light.example_disabled', 'on'));
+		addEntity(data, historical('light.example_incomplete', 'on'), 'example_unknown_area');
+		addEntity(data, historical('light.example_other', 'on'), 'example_other_room');
+		data.policy!.deny.push({entityId: 'light.example_denied'});
+		registries.entities.find((entry) => entry.entity_id === 'light.example_disabled')!.disabled_by =
+			'user';
+
+		const {result} = await assess(data);
+		expect(result).toEqual(baseline.result);
+		const none = await assess(keeping(temperatureId));
+		expect(none.output.limitations).toContainEqual({
+			claim: 'light_states',
+			reason: 'no_permitted_source',
+		});
+	});
+
+	it('represents a group and its overlapping member as two observed light entities', async () => {
+		const data = keeping(lightId);
+		addEntity(
+			data,
+			historical('light.example_group', 'on', undefined, {
+				entity_id: [lightId, 'light.example_member'],
+			}),
+		);
+		const {output, result} = await assess(data);
+		expectLightSummary(output, 1, 1);
+		expect(result.output).not.toMatch(/light\.example_|entity_id/v);
+	});
+
+	it('withholds an over-limit light selection without truncating or withholding environmental findings', async () => {
+		const data = keeping(temperatureId, ...lightingIds);
+		for (let index = 1; index <= 16; index++) {
+			addEntity(data, historical(`light.example_extra_${index}`, 'on'));
+		}
+
+		const {output, deps} = await assess(data);
+		expect(findingKinds(output)).toEqual(new Set(['indoor_temperature']));
+		expect(output.limitations).toContainEqual({claim: 'light_states', reason: 'selection_limit'});
+		expect(output.limitations).toContainEqual({claim: 'lighting', reason: 'selection_limit'});
+		expect(deps.chat).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{input: 'missing_lux', reason: 'no_permitted_source'},
+		{input: 'stale_lux', reason: 'stale'},
+		{input: 'invalid_lux', reason: 'invalid'},
+		{input: 'conflicting_lux', reason: 'conflicting'},
+		{input: 'conflicting_presence', reason: 'conflicting'},
+		{input: 'missing_threshold', reason: 'missing_prerequisite'},
+	])(
+		'retains a light-state finding when lighting preflight reports $input',
+		async ({input, reason}) => {
+			const data = input === 'missing_lux' ? keeping(lightId) : keeping(...lightingIds);
+			switch (input) {
+				case 'stale_lux': {
+					const lux = stateFor(data, sensorId);
+					lux.last_changed = '2026-10-10T15:00:00Z';
+					break;
+				}
+
+				case 'invalid_lux': {
+					stateFor(data, sensorId).attributes.unit_of_measurement = 'invalid';
+					break;
+				}
+
+				case 'conflicting_lux': {
+					addEntity(
+						data,
+						historical('sensor.example_bright', '100', '2026-10-10T19:59:00Z', {
+							device_class: 'illuminance',
+							unit_of_measurement: 'lx',
+						}),
+					);
+					break;
+				}
+
+				case 'conflicting_presence': {
+					addEntity(
+						data,
+						historical('binary_sensor.example_clear', 'off', '2026-10-10T19:59:00Z', {
+							device_class: 'occupancy',
+						}),
+					);
+					break;
+				}
+
+				default: {
+					break;
+				}
+			}
+
+			const read = async () => ({
+				preferences: input === 'missing_threshold' ? {...preferences, rooms: []} : preferences,
+				text: undefined,
+			});
+			const {output, result, deps} = await assess(data, {read});
+			expect(result.exitCode).toBe(0);
+			expectLightSummary(output, 0, 1);
+			expect(output.limitations).toContainEqual({claim: 'lighting', reason});
+			expect(output.lightingAdvice).toBeUndefined();
+			expect(deps.chat).not.toHaveBeenCalled();
+		},
+	);
 });
 
 describe('independent lighting and scoped failures', () => {
 	it.each([
-		{outcome: 'suggest_action', validated: 'lighting_advice', exitCode: 0},
-		{outcome: 'no_action', validated: 'no_action', exitCode: 0},
-		{outcome: 'insufficient_context', validated: 'insufficient_context', exitCode: 1},
+		{outcome: 'suggest_action', validated: 'lighting_advice'},
+		{outcome: 'no_action', validated: 'no_action'},
+		{outcome: 'insufficient_context', validated: 'insufficient_context'},
 	] as const)(
 		'retains validated lighting $outcome without environmental evidence',
-		async ({outcome, validated, exitCode}) => {
+		async ({outcome, validated}) => {
 			const chat = vi.fn(async () => JSON.stringify(proposal(outcome)));
 			const {output, result, deps} = await assess(keeping(...lightingIds), {chat});
-			expect(result.exitCode).toBe(exitCode);
+			expect(result.exitCode).toBe(0);
 			expect(output).toMatchObject({
 				coverage: 'partial',
-				findings: [],
 				model: {status: 'validated', outcome: validated},
 			});
+			const summary = expectLightSummary(output, 0, 1);
+			expect(output.findings).toHaveLength(1);
 			expect(chat).toHaveBeenCalledTimes(1);
 			expect(deps.read).toHaveBeenCalledTimes(1);
 			expect(deps.location).toHaveBeenCalledTimes(1);
 			if (outcome === 'suggest_action') {
 				expect(output.lightingAdvice).toMatchObject({confirmRoomUse: false});
-				expect(output.lightingAdvice?.lightRefs.map((ref) => output.evidence[ref])).toEqual([
-					expect.objectContaining({capability: 'light_state'}),
-				]);
+				expect(output.lightingAdvice?.lightRefs).toEqual(summary.evidenceRefs);
 				expect(result.output).not.toMatch(
 					/entityId|turn_on|proposedAction|rationale|Example Lamp/v,
 				);
@@ -315,6 +558,7 @@ describe('independent lighting and scoped failures', () => {
 			throw new Error('example location failure');
 		});
 		const {output} = await assess(keeping(lightId, sensorId), {chat, location: readLocation});
+		expectLightSummary(output, 0, 1);
 		expect(output.lightingAdvice).toMatchObject({confirmRoomUse: true});
 		expect(readLocation).toHaveBeenCalledTimes(1);
 		expect(chat).toHaveBeenCalledTimes(1);
@@ -324,7 +568,8 @@ describe('independent lighting and scoped failures', () => {
 		const {output, deps} = await assess(environmentData());
 		expect(output.coverage).toBe('supported');
 		expect(output.limitations).toEqual([]);
-		expect(output.findings).toHaveLength(3);
+		expect(output.findings).toHaveLength(4);
+		expectLightSummary(output, 0, 1);
 		expect(output.model).toEqual({status: 'validated', outcome: 'lighting_advice'});
 		expect(deps.chat).toHaveBeenCalledTimes(1);
 	});
@@ -351,7 +596,8 @@ describe('independent lighting and scoped failures', () => {
 				claim: category === 'environment' ? 'temperature' : 'lighting',
 				reason: 'selection_limit',
 			});
-			expect(output.findings).toHaveLength(category === 'environment' ? 0 : 3);
+			expect(output.findings).toHaveLength(category === 'environment' ? 1 : 4);
+			expectLightSummary(output, 0, 1);
 			expect(deps.chat).toHaveBeenCalledTimes(category === 'environment' ? 1 : 0);
 		},
 	);
@@ -366,7 +612,7 @@ describe('independent lighting and scoped failures', () => {
 		}
 
 		const {output, deps} = await assess(data);
-		expect(findingKinds(output)).toEqual(new Set(['indoor_temperature']));
+		expect(findingKinds(output)).toEqual(new Set(['indoor_temperature', 'light_state_summary']));
 		expect(output.limitations).toContainEqual({claim: 'lighting', reason: 'selection_limit'});
 		expect(deps.chat).not.toHaveBeenCalled();
 	});
@@ -375,7 +621,7 @@ describe('independent lighting and scoped failures', () => {
 		const {output, deps} = await assess(environmentData(), {
 			reportingPolicy: () => environmentReportingPolicySchema.parse({indoorMaxReportAgeSeconds: 0}),
 		});
-		expect(output.findings).toEqual([]);
+		expect(findingKinds(output)).toEqual(new Set(['light_state_summary']));
 		expect(output.limitations).toContainEqual({
 			claim: 'temperature',
 			reason: 'configuration_unavailable',
@@ -402,7 +648,8 @@ describe('independent lighting and scoped failures', () => {
 						};
 			const {output, result, deps} = await assess(environmentData(), override);
 			expect(result.exitCode).toBe(0);
-			expect(output.findings).toHaveLength(3);
+			expect(output.findings).toHaveLength(4);
+			expectLightSummary(output, 0, 1);
 			expect(result.output).not.toContain(error.message);
 			expect(deps.chat).not.toHaveBeenCalled();
 			if (category === 'preferences') {
@@ -422,7 +669,8 @@ describe('independent lighting and scoped failures', () => {
 			config: () => ({model: 'example-model', maxRequestBytes: 1}),
 		});
 		expect(result.exitCode).toBe(0);
-		expect(output.findings).toHaveLength(3);
+		expect(output.findings).toHaveLength(4);
+		expectLightSummary(output, 0, 1);
 		expect(output.model).toEqual({status: 'not_called', reason: 'request_budget'});
 		expect(deps.chat).not.toHaveBeenCalled();
 	});
@@ -458,7 +706,8 @@ describe('independent lighting and scoped failures', () => {
 		const chat = vi.fn(async () => response);
 		const {output, result} = await assess(environmentData(), {chat});
 		expect(result.exitCode).toBe(0);
-		expect(output.findings).toHaveLength(3);
+		expect(output.findings).toHaveLength(4);
+		expectLightSummary(output, 0, 1);
 		expect(output.model).toEqual({status: 'rejected', reason});
 		expect(output.lightingAdvice).toBeUndefined();
 		expect(chat).toHaveBeenCalledTimes(1);
@@ -489,7 +738,7 @@ describe('adaptive room boundaries', () => {
 			removed: environmentIds,
 			lost: ['indoor_temperature', 'indoor_relative_humidity', 'temperature_comparison'],
 		},
-		{removed: lightingIds, lost: []},
+		{removed: lightingIds, lost: ['light_state_summary']},
 	])('preserves independent conclusions after removing $removed', async ({removed, lost}) => {
 		const baseline = await assess(environmentData());
 		const data = environmentData();

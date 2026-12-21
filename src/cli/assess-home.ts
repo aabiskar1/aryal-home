@@ -10,6 +10,7 @@ import {
 	environmentReportingPolicyFromEnv,
 	type EnvironmentReportingPolicy,
 } from '../assessment/environment-freshness.js';
+import {assessRoom, unavailableAdaptiveRoom} from '../assessment/adaptive-room.js';
 import {assessContext} from '../assessment/pipeline.js';
 import type {OllamaChatTransport} from '../ollama/client.js';
 
@@ -47,7 +48,22 @@ const dependencies: AssessmentDependencies = {
 	},
 };
 const help =
-	'Usage: npm run assess-home -- --area "Example Room" [--goal lighting_comfort|environment_comfort]\nExplicit read-only assessment; default lighting_comfort. No instructions, device control, approvals or preference changes.';
+	'Usage: npm run assess-home -- --area "Example Room" [--goal lighting_comfort|environment_comfort|adaptive_room]\nExplicit read-only assessment; default lighting_comfort. No instructions, device control, approvals or preference changes.';
+
+const runAdaptiveRoomCli = async (area: string, deps: AssessmentDependencies) => {
+	try {
+		const data = await deps.collect();
+		const result = await assessRoom({...deps, data, area, capturedAt: deps.now()});
+		const hasSubstantiveLighting =
+			result.model.status === 'validated' && result.model.outcome !== 'insufficient_context';
+		return {
+			exitCode: result.findings.length > 0 || hasSubstantiveLighting ? 0 : 1,
+			output: JSON.stringify(result, undefined, 2),
+		};
+	} catch {
+		return {exitCode: 1, output: JSON.stringify(unavailableAdaptiveRoom(), undefined, 2)};
+	}
+};
 
 export const runAssessmentCli = async (
 	args: readonly string[],
@@ -57,7 +73,7 @@ export const runAssessmentCli = async (
 		return {exitCode: 0, output: help};
 	}
 
-	if (args.length !== 2 && args.length !== 4) {
+	if (![2, 4].includes(args.length)) {
 		return {exitCode: 2, output: help};
 	}
 
@@ -75,10 +91,14 @@ export const runAssessmentCli = async (
 
 	const area = z.string().trim().min(1).max(120).safeParse(flags.get('--area'));
 	const goal = z
-		.enum(['lighting_comfort', 'environment_comfort'])
+		.enum(['lighting_comfort', 'environment_comfort', 'adaptive_room'])
 		.safeParse(flags.get('--goal') ?? 'lighting_comfort');
 	if (!area.success || !goal.success) {
 		return {exitCode: 2, output: help};
+	}
+
+	if (goal.data === 'adaptive_room') {
+		return runAdaptiveRoomCli(area.data, deps);
 	}
 
 	try {

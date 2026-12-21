@@ -45,17 +45,17 @@ const indoorProfile = (
 export const evaluateEnvironmentEvidence = (context: EnvironmentContext, now: number) => {
 	const issues: string[] = [];
 	const age = now - Date.parse(context.capturedAt);
-	if (!Number.isFinite(age) || age < 0 || age > MAX_MEASUREMENT_AGE_MS) {
+	const isSnapshotUsable = Number.isFinite(age) && age >= 0 && age <= MAX_MEASUREMENT_AGE_MS;
+	if (!isSnapshotUsable) {
 		issues.push('stale_snapshot');
 	}
 
 	const weather = context.outdoorWeather;
 	const weatherRecency = weatherUpdateFreshness(weather, context.reportingPolicy, now);
-	const isWeatherFresh = weather.status === 'available' && weatherRecency === 'available';
+	const weatherStatus = weather.status === 'available' ? weatherRecency : weather.status;
+	const isWeatherFresh = weatherStatus === 'available';
 	if (!isWeatherFresh) {
-		issues.push(
-			weather.status === 'available' ? `weather_${weatherRecency}` : `weather_${weather.status}`,
-		);
+		issues.push(`weather_${weatherStatus}`);
 	}
 
 	const temperature = indoorProfile(context, 'temperature', now);
@@ -76,6 +76,8 @@ export const evaluateEnvironmentEvidence = (context: EnvironmentContext, now: nu
 			: `outdoor_humidity_${weather.humidity.status}`,
 	].filter((value): value is string => value !== undefined);
 	return {
+		isSnapshotUsable,
+		weatherStatus,
 		issues,
 		limitations,
 		temperature,
@@ -85,7 +87,7 @@ export const evaluateEnvironmentEvidence = (context: EnvironmentContext, now: nu
 	};
 };
 
-const temperatureComparison = (
+export const temperatureComparison = (
 	context: EnvironmentContext,
 	evidence: ReturnType<typeof evaluateEnvironmentEvidence>,
 ) => {

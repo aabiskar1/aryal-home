@@ -18,10 +18,11 @@ Indoor `sensor` temperature/humidity and `binary_sensor` occupancy/presence requ
 registry-backed membership in the requested area and explicit allow/deny policy permission.
 Names and state area hints do not establish membership. Disabled or incomplete metadata
 is ineligible. Unknown/unavailable values from explicitly permitted read-only sources
-are retained only as availability diagnostics, with null values. The existing selector
-resolver is applied to an availability-only projection of these read-only candidates;
-deny selectors and metadata exclusions remain authoritative. This projection is never
-used for actionable states, lighting assessment, planning or execution.
+are retained only as availability diagnostics, with null values. Shared room preparation applies
+the existing selector resolver to an availability-only view. Deny selectors and metadata
+exclusions remain authoritative. Evidence projections receive the original state values, and
+lighting still excludes unknown or unavailable states from its evidence. The availability view
+never enters planning or execution.
 
 Current weather comes only from existing Home Assistant `weather` entity states. It is
 installation-level context, even if a registry happens to assign the entity to a room.

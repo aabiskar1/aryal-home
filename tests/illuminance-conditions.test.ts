@@ -16,8 +16,8 @@ const state = (entityId: string, value: string, deviceClass?: string): HomeAssis
 		device_class: deviceClass,
 		...(deviceClass === 'illuminance' && {unit_of_measurement: 'lx'}),
 	},
-	last_changed: '',
-	last_updated: '',
+	last_changed: '2026-10-07T00:00:00Z',
+	last_updated: '2026-10-07T00:00:00Z',
 });
 const fixture = (value: string | undefined = '48', isDenied = false) => {
 	const states = [

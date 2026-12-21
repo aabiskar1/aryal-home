@@ -225,6 +225,48 @@ describe('production dispatch and confirmation', () => {
 		>();
 	});
 
+	it('ignores unrelated timestamp faults in fresh inventory and service acknowledgements', async () => {
+		const unrelated = {...state(other), last_reported: '2026-10-06T23:59:59Z'};
+		freshStates.mockResolvedValue([state(), unrelated]);
+		http.post.mockResolvedValue({statusCode: 200, body: [state(target, 'on'), unrelated]});
+
+		const result = await executeReadyCommands([ready()]);
+
+		expect(result).toMatchObject({outcome: 'all_confirmed', results: [{outcome: 'confirmed'}]});
+		expect(http.post).toHaveBeenCalledTimes(1);
+		expect(confirmation).toHaveBeenCalledExactlyOnceWith(target);
+	});
+
+	it('rejects invalid fresh timestamps on the requested target before dispatch', async () => {
+		freshStates.mockResolvedValue([{...state(), last_reported: null}, state(other)]);
+
+		const result = await executeReadyCommands([ready()]);
+
+		expect(result).toMatchObject({
+			outcome: 'no_authorized_commands',
+			results: [{outcome: 'skipped_not_authorized', reason: 'ineligible_state'}],
+		});
+		expect(http.post).not.toHaveBeenCalled();
+		expect(confirmation).not.toHaveBeenCalled();
+	});
+
+	it('reports a sent command as unconfirmed when its matching target state has invalid timestamps', async () => {
+		confirmation.mockResolvedValue({
+			statusCode: 200,
+			body: {...state(target, 'on'), last_updated: '2999-01-01T00:00:00Z'},
+		});
+
+		const result = await executeReadyCommands([ready()]);
+
+		expect(result).toMatchObject({
+			outcome: 'all_failed',
+			results: [{outcome: 'confirmation_failed', reason: 'confirmation_read_failed'}],
+		});
+		expect(http.post).toHaveBeenCalledTimes(1);
+		expect(confirmation).toHaveBeenCalledExactlyOnceWith(target);
+		expect(delay).not.toHaveBeenCalled();
+	});
+
 	it('disables service redirects and automatic retries with a bounded request timeout', () => {
 		expect(http.options).toContainEqual({
 			prefixUrl: 'https://ha.example.test/api',

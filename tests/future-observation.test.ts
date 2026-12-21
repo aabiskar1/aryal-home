@@ -36,8 +36,8 @@ it('a new declarative class flows through normalization, relevance, projection, 
 			unit_of_measurement: 'example',
 			friendly_name: 'example_test_measurement',
 		},
-		last_changed: '',
-		last_updated: '',
+		last_changed: '2026-10-07T00:00:00Z',
+		last_updated: '2026-10-07T00:00:00Z',
 	};
 	const data = {
 		states: [state],
